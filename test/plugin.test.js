@@ -70,6 +70,20 @@ test('plugin: 健康检查返回 ok + 版本，非回环地址 403', async () =>
   assert.equal(forbidden.statusCode, 403)
 })
 
+test('plugin: 场景注册契约（§13.6）：预设 id / [scene] [home] / 面板 key 三处必须一致', async () => {
+  const patch = await readFile(join(REPO_ROOT, 'cordis.patch.yml'), 'utf8')
+  const clientSource = await readFile(join(REPO_ROOT, 'src', 'web', 'client.js'), 'utf8')
+
+  // 预设：id=outfit，description 以 [scene] 开头并带 [home]
+  assert.match(patch, /id:\s*outfit\b/, 'cordis.patch.yml 里要有 config.id: outfit')
+  assert.match(patch, /description:\s*'\[scene\] \[home\]/, "description 必须以 '[scene] [home]' 开头")
+  assert.match(patch, /name:\s*'@deepseek-ai\/dsh-agent-preset'/, '场景必须插 agent-preset')
+  // 面板 key 跟预设 id 对上，否则点场景落回普通聊天窗口（白屏都没提示）
+  assert.match(clientSource, /workbench\.scene-home\.outfit/, 'client 面板 key 必须是 workbench.scene-home.<预设 id>')
+  assert.match(clientSource, /width: '100%'/, '面板要自己撑满（§13.6）')
+  assert.match(clientSource, /alignSelf: 'stretch'/, '面板要自己撑满（§13.6）')
+})
+
 test('plugin: 客户端模块能加载并注册图库面板（T2 起不再是占位）', async () => {
   const clientPath = join(REPO_ROOT, 'src', 'web', 'client.js')
   const source = await readFile(clientPath, 'utf8')
@@ -128,7 +142,7 @@ test('plugin: 客户端模块能加载并注册图库面板（T2 起不再是占
   moduleReturn.apply(ctx)
   assert.equal(panels.length, 1)
   assert.equal(panels[0].slot.name, 'main')
-  assert.equal(panels[0].slot.key, 'outfit.studio')
+  assert.equal(panels[0].slot.key, 'workbench.scene-home.outfit')
   assert.equal(typeof panels[0].component, 'function', '注册进来的应该是图库组件')
   assert.equal(typeof moduleReturn.__internals.fitWithin, 'function', '图像算法要能被 Node 单测引用')
 

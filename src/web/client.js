@@ -20,8 +20,11 @@ window.__ModuleLoader__.load({
     const h = React.createElement
     const { useState, useEffect, useMemo, useCallback } = React
 
-    /** 面板 key（T7 升级成 workbench.scene-home.<preset id>）。 */
-    const PANEL_KEY = 'outfit.studio'
+    /**
+     * 面板 key：`workbench.scene-home.<预设 id>`（架构 §13.6 的硬约定）。
+     * 预设 id 在 cordis.patch.yml 里是 `outfit`；两处必须一致，否则点场景落回普通聊天窗口。
+     */
+    const PANEL_KEY = 'workbench.scene-home.outfit'
 
     /** 宿主接口（与 src/routes/*.js 的常量一一对应）。 */
     const API = {
@@ -286,6 +289,9 @@ window.__ModuleLoader__.load({
         display: 'flex',
         flexDirection: 'column',
         flex: '1 1 auto',
+        // 面板撑满（架构 §13.6）：宿主给的是窄边时，这里必须自己撑开。
+        width: '100%',
+        alignSelf: 'stretch',
         minWidth: 0,
         minHeight: 0,
         color: colors.primary,

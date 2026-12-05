@@ -60,7 +60,11 @@ pnpm add file:<上一步的 .tgz 绝对路径>
 # 然后把 dsh-outfit-studio 加进 profile package.json 的 dsh.profile.bundles，重启 DSH
 ```
 
-装好后侧边栏面板出现「穿搭图工作室 · 占位面板」；健康检查 `GET /api/outfit/health` 返回 `{ ok: true }`。
+装好后侧栏「场景」里出现「穿搭图工作室」（`cordis.patch.yml` 里的预设 `outfit`，`[scene] [home]`），点进去落到图库首页；健康检查 `GET /api/outfit/health` 返回 `{ ok: true, version }`。
+
+> 契约（架构 §13.6）：预设 `config.id` 必须等于面板 key 的后缀 `workbench.scene-home.<id>`。改了一处没改另一处 = 点场景落回普通聊天窗口，白屏都没提示；`test/plugin.test.js` 有一条测试锁住这三处一致。
+
+数据落在 `~/.dsh/outfit-studio/data`（`OUTFIT_DATA_DIR` 可覆盖），不在包内 —— 升级重装不会动它。
 
 ## 一句话说清这个能力
 

@@ -6,7 +6,7 @@
 >
 > 所有改动（含微改）都写完整 SPEC；微改可短。
 
-- 范围（本任务可写）：`package.json`、`src/index.js`、`src/http.js`、`src/routes/assets.js`、`src/routes/tags.js`、`src/domain/asset.js`、`src/domain/slots.js`、`src/domain/tag.js`、`src/domain/image.js`、`src/store/store.js`、`src/store/index.js`、`src/web/client.js`、`test/gallery.test.js`、`test/gallery-routes.test.js`、`test/client-image.test.js`、`README.md`、`docs/tasks/719cc9d9-b8fd-4f70-98b5-a16aebf2bbbd/SPEC.md`、`test/plugin.test.js`
+- 范围（本任务可写）：`package.json`、`src/index.js`、`src/http.js`、`src/routes/assets.js`、`src/routes/tags.js`、`src/domain/asset.js`、`src/domain/slots.js`、`src/domain/tag.js`、`src/domain/image.js`、`src/store/store.js`、`src/store/index.js`、`src/web/client.js`、`test/gallery.test.js`、`test/gallery-routes.test.js`、`test/client-image.test.js`、`README.md`、`docs/tasks/719cc9d9-b8fd-4f70-98b5-a16aebf2bbbd/SPEC.md`、`test/plugin.test.js`、`cordis.patch.yml`
 
 ## 用户目标
 
@@ -25,6 +25,7 @@
 | 日期 | 变更 | 用户原话 |
 |---|---|---|
 | 2026-12-05 | 目标 A 收窄：商品图「自动去白边 + 居中 + 统一画布」本卡**不做**，移到 v1.5；商品图按原图入库（仍生成 preview / thumb）。原成功判据第 2 条与验收第 3 条同步改写 | 「这个流程中先不做这个」 |
+| 2026-12-06 | 追加目标 D：让场景**有入口**。装包后侧栏「场景」里要出现「穿搭图工作室」，点进去落到图库首页（原来只注册了面板，没有任何入口 → 验收第 1 条实际点不到） | 「在工作台中有接入契约」（按 `docs/ARCHITECTURE.md` §13.6：预设 `[scene] [home]` + 面板 key `workbench.scene-home.outfit`） |
 
 **目标核对记录**（一条目标一行，已逐条向用户核对）：
 
@@ -66,19 +67,19 @@
 
 ## 验收步骤（用户照着点 / 照着跑）
 
-> 勾选口径：`[x]` = 我用真 HTTP 链路或单测验过；`[ ]` = 需要你在装好的面板里点一遍（我这边没有浏览器可操作）。
+> 勾选口径：`[x]` = 已用真 HTTP 链路 / 单测验过；`[ ]` = 需要你在装好的界面里点一遍（我这边没有浏览器可操作）。
 
-1. [ ] 装包（步骤见 README「装进 DSH profile」），侧边栏打开面板 → 顶部出现「导入图片」，8 个分区都在，且每块显示占位文案。
+1. [ ] 装包 + 重启（步骤见 README「装进 DSH profile」）→ 侧栏「场景」里出现「穿搭图工作室」，点进去落到图库首页：顶部有「导入图片」、8 个分区都在、空分区有占位文案。
 2. [ ] 拖 6 张图（上装 / 下装 / 脸 / 姿势 / 环境 / 帽子）→ 分区正确、每张卡片有缩略图；拖到「上装」分区的图默认进上装槽位。
-3. [x] 三档文件：原图（= 导入时的字节与像素尺寸）、preview 长边 ≤1024、thumb 长边 256；`PATCH ... {preview,thumb}` 重建后原图字节不变。证据：`test/gallery-routes.test.js`「重建缩略图不动原图」+ 冒烟脚本。
-4. [x] 打「牛仔 / 蓝色 / 秋季」→ 三标签 AND 筛选只剩这一张；再叠加槽位筛选结果正确。证据：`test/gallery-routes.test.js`、冒烟脚本（`?tag=…&tag=…&tag=…`）。
+3. [x] 三档文件：原图（= 导入时的字节与像素尺寸）、preview 长边 ≤1024、thumb 长边 256；重建后原图字节不变。证据：`test/gallery-routes.test.js`「重建缩略图不动原图」+ 端到端冒烟。
+4. [x] 打「牛仔 / 蓝色 / 秋季」→ 三标签 AND 筛选只剩这一张；叠加槽位筛选结果正确。证据：`test/gallery-routes.test.js`、冒烟（`?tag=…&tag=…&tag=…`）。
 5. [x] 「蓝色」改名「藏蓝」→ 素材引用同步（引用的是 id）；「藏蓝」并入「牛仔」→ 使用数相加、被并标签消失。证据：同上。
 6. [x] 删标签 → 素材上该标签消失、筛选返回空列表、HTTP 200。证据：同上。
-7. [x] 导入 `.txt` / 0 字节 → 400 `not-an-image` / `empty-file`，图库数量不变、`data/assets/` 无新目录。证据：`test/gallery-routes.test.js`、冒烟脚本。
-8. [x] 关掉再打开：新开一个 store 实例读同一目录，素材 / 标签 / 归档标记都在。证据：`test/gallery.test.js`「重开数据还在」+ 冒烟脚本第 6 步。（筛选项存 localStorage 属浏览器侧，随第 1、2 条一起验。）
-9. [x] 有生成记录引用的素材删除 → `archived=true`、默认列表隐藏、原图仍可读；无引用 → 物理删除且目录消失。证据：`test/gallery.test.js`、`test/gallery-routes.test.js`、冒烟脚本。
+7. [x] 导入 `.txt` / 0 字节 → 400 `not-an-image` / `empty-file`，图库数量不变、`data/assets/` 无新目录。证据：`test/gallery-routes.test.js`、冒烟。
+8. [x] 关掉再打开：新开一个 store 实例读同一目录，素材 / 标签 / 归档标记都在。证据：`test/gallery.test.js`「重开数据还在」+ 冒烟。（筛选项存 localStorage 属浏览器侧，随第 1、2 条一起验。）
+9. [x] 有生成记录引用的素材删除 → `archived=true`、默认列表隐藏、原图仍可读；无引用 → 物理删除且目录消失。证据：`test/gallery.test.js`、`test/gallery-routes.test.js`、冒烟。
 10. [ ] **真实素材导入**：用 4 类真实图（商品上装、商品下装、模特正脸、全身姿势，另加环境图）各导 1–2 张并打标，标签能筛出来 —— 这一步之后 T3 才有「能拿去调真实 API 的素材」。**只能由你来导**（我没有你的照片）。
-11. [x] 命令验证：`node --test test/*.test.js` → 54 条全通过（7 个文件：领域 / 存储 / 种子 / 插件加载 / 图库 / 图库路由 / 客户端算法）。另外跑了一个真 `http.Server` + 真 `fetch` 的端到端冒烟脚本：26/26 通过。
+11. [x] 命令验证：`node --test test/*.test.js` → 55 条全通过（含「场景注册契约」一条：预设 id / `[scene] [home]` / 面板 key 三处一致）；另跑真 `http.Server` + 真 `fetch` 端到端冒烟 26/26。
 
 ## 边界与失败
 
@@ -105,6 +106,8 @@
 5. **标签按维度 + 名字唯一，不做标签 id 暴露给用户。** 理由：用户只认名字，重复名会让人打错标。
 6. **路由沿用 T1 / 网文场景的形态：只有 `kind:'exact'` 路径，id 走 query（`?id=`）。** 理由：DSH `webServer.register` 只支持 exact 路径，路径参数解析在 handler 里做。
 7. **素材记录新增 `fileName` 字段（原文件名，不参与路径拼接）。** 理由：卡上要求按文件名搜索，而 T1 的 Asset 没存文件名。
+8. **场景 id 用 `outfit`，面板 key 用 `workbench.scene-home.outfit`，场景排在侧栏 order 920。** 理由：`outfit` 与 `TASKS.md` / 架构 §13.2 里写的 id 一致；`[scene] [home]` + 该 key 是 §13.6 写死的契约，两处不一致会点进空聊天窗口。
+9. **数据目录默认 `~/.dsh/outfit-studio/data`（`OUTFIT_DATA_DIR` 可覆盖）。** 理由：插件装进 profile 后位于 `node_modules/`，把数据放包内会在升级 / 重装时被整目录替换 → 素材丢失。
 
 ## 待你拍板（≤ 3 条）
 
@@ -120,42 +123,45 @@
 
 **改了哪些文件**
 
-- `src/domain/slots.js`：新增 `SLOT_GROUPS`（8 个图库分区）、`SLOT_GROUP_OF`、`groupOfSlot`、`slotsOfGroup`（帽/袜/鞋/包/配饰合并成「帽袜鞋」，风格参考并入「环境」）。
+- `cordis.patch.yml`：插 `preset-outfit`（`@deepseek-ai/dsh-agent-preset`，`config.id: outfit`，`description: '[scene] [home] …'`，order 920，带 persona + 只读/可写文件工具），宿主半条目补 `config: {}`。按 §13.6，这是「场景有入口」的唯一合法做法。
+- `src/domain/slots.js`：`SLOT_GROUPS`（8 个图库分区）、`SLOT_GROUP_OF`、`groupOfSlot`、`slotsOfGroup`（帽/袜/鞋/包/配饰合并成「帽袜鞋」，风格参考并入「环境」）。
 - `src/domain/asset.js`：素材新增 `fileName`（只用于搜索与展示，绝不参与路径拼接）+ `normalizeFileName`。
-- `src/domain/tag.js`：`normalizeTagName` / `assertTagName` / `hasSameNameTag`（改名撞名检测）。
-- `src/domain/image.js`（新）：`IMAGE_POLICY`（preview 1024 / thumb 256 / 单张 24 MB）、按文件头识别 PNG/JPEG/WebP/GIF、从文件头读宽高、`fitWithin`、`inspectImageBytes`、`decodeDataUrl`。
+- `src/domain/tag.js`：`normalizeTagName` / `assertTagName` / `hasSameNameTag`。
+- `src/domain/image.js`（新）：`IMAGE_POLICY`（preview 1024 / thumb 256 / 单张 24 MB）、按文件头识别 PNG/JPEG/WebP/GIF、读宽高、`fitWithin`、`inspectImageBytes`、`decodeDataUrl`。
 - `src/http.js`（新）：回环校验、JSON 体（48 MB 上限）、query 解析、领域错误 → HTTP 状态码。
-- `src/routes/assets.js`（新）：`gallery` / `assets` / `asset` / `asset-file` / `assets/batch` 五个接口；上传走「先写临时目录 → 整目录 rename → 写索引」，失败即清理。
+- `src/routes/assets.js`（新）：`gallery` / `assets` / `asset` / `asset-file` / `assets/batch`；上传走「先写临时目录 → 整目录 rename → 写索引」，失败即清理。
 - `src/routes/tags.js`（新）：标签列表 / 新建（同维度同名复用）/ 改名 / 删除 / 合并。
 - `src/store/store.js`：`listAssets` 支持分区 / 多槽位 / 标签 AND / 文件名；新增 `renameTag`、`updateTag`、`mergeTags`、`assetReferences`、`deleteAsset`、`updateAssets`。
-- `src/index.js`：注册 9 条路由，`createStoreProvider`（索引变了自动重开），版本 0.2.0。
-- `src/web/client.js`：占位面板 → 真图库（导入、8 分区、打标编辑器、标签筛选、标签管理抽屉、批量操作、二次确认、筛选条件存 localStorage）；纯算法放在 `__internals` 上供 Node 单测直接引用。
-- `test/gallery.test.js`、`test/gallery-routes.test.js`、`test/client-image.test.js` 新增；`test/plugin.test.js` 跟随新路由数与真面板更新；`README.md` 补图库接口表；`package.json` 版本 0.2.0。
+- `src/index.js`：注册 9 条路由、`createStoreProvider`（索引变了自动重开）、数据目录默认 `~/.dsh/outfit-studio/data`、版本 0.2.2。
+- `src/web/client.js`：占位面板 → 真图库；面板 key 改为 `workbench.scene-home.outfit`、根节点 `width:100%; align-self:stretch`（§13.6 面板撑满）；纯算法放在 `__internals` 供 Node 单测引用。
+- `test/gallery.test.js`、`test/gallery-routes.test.js`、`test/client-image.test.js` 新增；`test/plugin.test.js` 跟随新路由数 / 真面板 / 场景契约更新；`README.md` 补接口表与场景入口；`package.json` 版本 0.2.2。
 
 **怎么跑**
 
 ```sh
-pnpm test                      # 54 条
-npm pack && cd ~/.dsh/profiles/desktop && pnpm add file:<tgz 绝对路径>   # 装进 profile
+pnpm test
+npm pack && cd ~/.dsh/profiles/desktop && pnpm add file:<tgz 绝对路径>   # 装进 profile，重启 DSH
 ```
 
 **证据**
 
-- `node --test test/*.test.js` → 54 passed / 0 failed。
-- 端到端冒烟（真 `http.Server` + 真 `fetch`，脚本在任务临时目录 `smoke.mjs`，跑完已随临时目录清理）：导入 6 张 → 6 个槽位各归其位；三档文件落盘、缩略图可读；`.txt` → 400 `not-an-image`；0 字节 → 400 `empty-file`；失败导入不改数量；三标签 AND 筛选 1 张；文件名/分区筛选；改名同步；合并使用数相加；删标签无悬空；有引用归档、无引用物理删；重开数据还在 —— 26/26 通过。
-- `node --check` 过 `client.js` / `index.js` / `routes/*.js` / `store.js`。
+- `node --test test/*.test.js` → 55 passed / 0 failed。
+- 端到端冒烟（真 `http.Server` + 真 `fetch`）：导入 6 张各归其位、三档文件落盘、缩略图可读、`.txt`/0 字节被拒、三标签 AND 筛选、文件名 / 分区筛选、改名同步、合并使用数相加、删标签无悬空、有引用归档 / 无引用物理删、重开数据还在 —— 26/26。
+- 真机验证：装 0.2.1 后 `GET /api/outfit/health` 返回 `{ok:true,version:"0.2.1"}`（宿主半确实加载了）；当时**场景入口缺失**，按 §13.6 补了预设与面板 key。
 
 **没验证什么**
 
-- 面板在浏览器里的实际渲染与点击（我这边没有浏览器可操作）：导入按钮、拖拽落区、缩略图显示、抽屉交互、`localStorage` 回填筛选 —— 属于验收第 1、2 条，需要你装上后点一遍。
+- 面板在浏览器里的实际渲染与点击（我没有浏览器可操作）：场景入口、导入按钮、拖拽落区、抽屉交互、`localStorage` 回填筛选 —— 验收第 1、2 条需要你装上 0.2.2 后点一遍。
 - 真实素材导入（第 10 条）：需要你的照片。
 - 大图性能（几百张素材时首屏）：没造这个量级的数据。
 
 ## 确认
 
-- 确认：已确认 2026-12-05，用户原话「按此实施」；目标 A 收窄的原话是「这个流程中先不做这个」。
-- 完成：2026-12-05
+- 确认：已确认 2026-12-05，用户原话「按此实施」；目标 A 收窄的原话是「这个流程中先不做这个」；目标 D 的原话是「在工作台中有接入契约」。
+- 完成：2026-12-06
 
 ## 范围变更记录
+
+- 2026-12-06 用户原话「允许加 cordis.patch.yml」→ 加 `cordis.patch.yml`（`vibe_amend_scope`）
 
 - 2026-12-05 用户原话「允许加 test/plugin.test.js」→ 加 `test/plugin.test.js`（`vibe_amend_scope`）

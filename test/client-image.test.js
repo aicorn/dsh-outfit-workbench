@@ -44,7 +44,7 @@ test('客户端：注册到 main 槽位、面板 key 不变、只依赖 react', 
   const { moduleReturn } = await loadClient()
   try {
     assert.deepEqual(moduleReturn.inject, ['slots'])
-    assert.equal(moduleReturn.PANEL_KEY, 'outfit.studio')
+    assert.equal(moduleReturn.PANEL_KEY, 'workbench.scene-home.outfit')
     const panels = []
     moduleReturn.apply({
       slots: {
@@ -57,7 +57,7 @@ test('客户端：注册到 main 槽位、面板 key 不变、只依赖 react', 
       effect: (fn) => fn(),
     })
     assert.equal(panels.length, 1)
-    assert.equal(panels[0].slot.key, 'outfit.studio')
+    assert.equal(panels[0].slot.key, 'workbench.scene-home.outfit')
     assert.equal(typeof panels[0].component, 'function')
   } finally {
     delete globalThis.window

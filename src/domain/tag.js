@@ -51,6 +51,31 @@ export function assertTagDimension(value, field = 'dimension') {
   return /** @type {string} */ (value)
 }
 
+/** 标签名长度上限（展示用的小片，太长会撑坏布局）。 */
+export const TAG_NAME_MAX = 24
+
+/**
+ * 把用户输入收敛成标签名：去首尾空白、把连续空白压成一个、限长。
+ * @param {unknown} value
+ * @returns {string} 收敛后的名字（可能为空串，由调用方判定非法）
+ */
+export function normalizeTagName(value) {
+  if (typeof value !== 'string') return ''
+  return value.replace(/\s+/g, ' ').trim().slice(0, TAG_NAME_MAX)
+}
+
+/**
+ * 校验标签名：非空且不超长，否则抛 `invalid-tag`。
+ * @param {unknown} value
+ * @param {string} [field]
+ * @returns {string}
+ */
+export function assertTagName(value, field = 'tag.name') {
+  const name = normalizeTagName(value)
+  assertOutfit(name.length > 0, 'invalid-tag', `${field} 不能为空`, { field })
+  return name
+}
+
 /**
  * @typedef {object} Tag
  * @property {string} id
@@ -70,16 +95,34 @@ export function createTag(input) {
   const raw = /** @type {Record<string, any>} */ (input)
 
   assertOutfit(typeof raw.id === 'string' && raw.id.length > 0, 'invalid-tag', '标签必须有非空 id', { field: 'id' })
-  assertOutfit(typeof raw.name === 'string' && raw.name.trim().length > 0, 'invalid-tag', '标签必须有非空 name', { field: 'name' })
+  const name = assertTagName(raw.name, 'tag.name')
   const dimension = assertTagDimension(raw.dimension ?? 'free', 'tag.dimension')
 
   return {
     id: raw.id,
-    name: raw.name.trim(),
+    name,
     dimension,
     color: typeof raw.color === 'string' && raw.color.length > 0 ? raw.color : null,
     count: Number.isFinite(raw.count) && raw.count >= 0 ? Math.round(raw.count) : 0,
   }
+}
+
+/**
+ * 同一维度里是否有别的标签占用了这个名字（改名 / 新建都要查，避免用户打错标）。
+ * @param {Iterable<{ id: string, name: string, dimension: string }>} tags
+ * @param {string} name
+ * @param {string} dimension
+ * @param {string} [exceptId]
+ * @returns {boolean}
+ */
+export function hasSameNameTag(tags, name, dimension, exceptId) {
+  const target = name.trim().toLowerCase()
+  for (const tag of tags) {
+    if (tag.id === exceptId) continue
+    if (tag.dimension !== dimension) continue
+    if (tag.name.trim().toLowerCase() === target) return true
+  }
+  return false
 }
 
 /**

@@ -32,9 +32,10 @@ test('plugin: 宿主半导出 name / inject / apply，apply 注册健康检查�
   }
 
   host.apply(ctx)
-  assert.equal(registered.length, 1)
-  assert.equal(registered[0].path, '/api/outfit/health')
-  assert.equal(registered[0].handler, host.healthHandler)
+  assert.equal(registered.length, host.createRoutes({ getStore: async () => null }).length, 'apply 必须注册 createRoutes 的全部路由')
+  assert.ok(registered.some((route) => route.path === '/api/outfit/health'), '健康检查必须在路由表里')
+  assert.ok(registered.some((route) => route.path === '/api/outfit/gallery'), '图库快照必须在路由表里（T2）')
+  assert.ok(registered.every((route) => route.kind === 'exact'), 'DSH webServer 只支持 exact 路径')
   assert.match(effectLabel, /outfit-studio/)
 })
 
@@ -69,10 +70,11 @@ test('plugin: 健康检查返回 ok + 版本，非回环地址 403', async () =>
   assert.equal(forbidden.statusCode, 403)
 })
 
-test('plugin: 客户端模块能加载并注册占位面板', async () => {
+test('plugin: 客户端模块能加载并注册图库面板（T2 起不再是占位）', async () => {
   const clientPath = join(REPO_ROOT, 'src', 'web', 'client.js')
   const source = await readFile(clientPath, 'utf8')
   assert.match(source, /__ModuleLoader__/, '客户端必须通过 __ModuleLoader__.load 注册')
+  assert.match(source, /穿搭图库/, '面板标题应是真图库')
 
   /** @type {any} */
   let captured = null
@@ -94,9 +96,11 @@ test('plugin: 客户端模块能加载并注册占位面板', async () => {
   assert.equal(captured.id, 'dsh-outfit-studio')
 
   const React = {
-    createElement(type, props, ...children) {
-      return { type, props: props ?? {}, children }
-    },
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
+    useEffect: () => {},
+    useMemo: (factory) => factory(),
+    useCallback: (fn) => fn,
   }
   const moduleReturn = captured.factory((id) => {
     if (id === 'react') return React
@@ -125,26 +129,8 @@ test('plugin: 客户端模块能加载并注册占位面板', async () => {
   assert.equal(panels.length, 1)
   assert.equal(panels[0].slot.name, 'main')
   assert.equal(panels[0].slot.key, 'outfit.studio')
-
-  // 组件能渲染出占位文案
-  const tree = panels[0].component({})
-  const texts = []
-  const walk = (node) => {
-    if (node === null || node === undefined) return
-    if (typeof node === 'string') {
-      texts.push(node)
-      return
-    }
-    if (Array.isArray(node)) {
-      for (const child of node) walk(child)
-      return
-    }
-    if (node.children) for (const child of node.children) walk(child)
-  }
-  walk(tree)
-  const rendered = texts.join(' ')
-  assert.match(rendered, /占位面板/)
-  assert.match(rendered, /T1/)
+  assert.equal(typeof panels[0].component, 'function', '注册进来的应该是图库组件')
+  assert.equal(typeof moduleReturn.__internals.fitWithin, 'function', '图像算法要能被 Node 单测引用')
 
   delete globalThis.window
 })

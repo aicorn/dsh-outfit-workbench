@@ -1,24 +1,38 @@
 /**
  * 穿搭图工作室 · 宿主半（Node 侧）。
  *
- * 职责（T1）：
- * - 提供 `GET /api/outfit/health`，面板状态条与验收都用它确认「插件真的装上了」；
- * - 把领域模型与本地存储出口透出去，供后续卡片（T2 图库、T4 任务中心）复用；
- * - 没有 `webServer` 时按 `inject` 挂起，不把宿主搞崩（与 dsh-scene-webnovel 同构）。
+ * 职责（T2）：
+ * - 图库数据接口：素材导入 / 列表 / 改 / 删 / 三档文件读取（`src/routes/assets.js`）；
+ * - 标签管理接口：新建 / 改名 / 合并 / 删除（`src/routes/tags.js`）；
+ * - 健康检查：面板状态条与验收都用它确认「插件真的装上了」；
+ * - 把领域模型与本地存储出口透出去，供后续卡片（T4 任务中心）复用。
  *
- * 真正的素材 / 出图接口在 T2、T4 加，本轮不提供写入路由。
+ * 图像缩放不在宿主做（零依赖，架构 §3.3）：面板生成 preview / thumb 后上传，
+ * 宿主只按文件头校验、原子落盘。
  */
+import { stat } from 'node:fs/promises'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { makeAssetRoutes } from './routes/assets.js'
+import { makeTagRoutes } from './routes/tags.js'
+import { openStore } from './store/index.js'
+
 export { openStore, OutfitStore } from './store/index.js'
 export * from './domain/index.js'
+export { makeAssetRoutes, GALLERY_PATH, ASSETS_PATH, ASSET_PATH, ASSET_FILE_PATH, ASSETS_BATCH_PATH } from './routes/assets.js'
+export { makeTagRoutes, TAGS_PATH, TAG_PATH, TAG_MERGE_PATH } from './routes/tags.js'
 
 /** 插件名（cordis.patch.yml 里的 id 与 package.json 的 name 之外，宿主日志用这个）。 */
 export const name = 'outfit-studio'
 
 /** 本包版本：与 package.json 的 version 一致。 */
-export const VERSION = '0.1.0'
+export const VERSION = '0.2.0'
 
 /** 健康检查路径。 */
 export const HEALTH_PATH = '/api/outfit/health'
+
+/** 默认数据目录：仓库里的 `data/`（`OUTFIT_DATA_DIR` 可覆盖，测试与多场景用）。 */
+export const DEFAULT_DATA_DIR = process.env.OUTFIT_DATA_DIR ?? fileURLToPath(new URL('../data', import.meta.url))
 
 /** 没有 webServer 就不注册路由（插件挂起，不报 broken）。 */
 export const inject = ['webServer']
@@ -67,17 +81,50 @@ export function healthHandler(req, res) {
   sendJson(res, 200, { ok: true, name, version: VERSION })
 }
 
-/** 本插件注册的路由（apply 与测试共用一份，避免两处漂移）。 */
-export const ROUTES = Object.freeze([
-  { kind: 'exact', path: HEALTH_PATH, handler: healthHandler, method: 'GET' },
-])
+/**
+ * 打开一次、之后复用；`index.json` 变了（灌种子 / 被别的进程改过）就重开，
+ * 免得面板一直看着旧数据。
+ * @param {{ dir?: string }} [options]
+ * @returns {() => Promise<any>}
+ */
+export function createStoreProvider(options = {}) {
+  const dir = options.dir ?? DEFAULT_DATA_DIR
+  const indexPath = join(dir, 'index.json')
+  /** @type {{ store: any, stamp: string } | null} */
+  let cached = null
+
+  const stampOf = async () => {
+    try {
+      const info = await stat(indexPath)
+      return `${info.mtimeMs}:${info.size}`
+    } catch {
+      return 'missing'
+    }
+  }
+
+  return async function getStore() {
+    const stamp = await stampOf()
+    if (cached !== null && cached.stamp === stamp) return cached.store
+    const store = await openStore({ dir })
+    cached = { store, stamp: await stampOf() }
+    return store
+  }
+}
+
+/**
+ * 本插件注册的全部路由（apply 与测试共用一份，避免两处漂移）。
+ * @param {{ getStore: () => Promise<any> }} deps
+ */
+export function createRoutes(deps) {
+  return [{ kind: 'exact', path: HEALTH_PATH, handler: healthHandler }, ...makeAssetRoutes(deps), ...makeTagRoutes(deps)]
+}
 
 /**
  * 插件体：注册数据路由，随插件卸载自动摘掉。
  * @param {any} ctx cordis 上下文
  */
 export function apply(ctx) {
-  const routes = ROUTES
+  const routes = createRoutes({ getStore: createStoreProvider() })
   ctx.effect(
     () => {
       const disposers = routes.map((route) => ctx.webServer.register(route))

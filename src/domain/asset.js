@@ -21,12 +21,33 @@ export const ASSET_FILE_KEYS = Object.freeze(['original', 'preview', 'thumb'])
  * @property {number|null} height
  * @property {string|null} aspect 宽高比（如 "3:4"），宽高都有时自动算
  * @property {string|null} dominantColor
+ * @property {string|null} fileName 用户上传时的原始文件名（只用于搜索与展示，绝不参与路径拼接）
  * @property {{ brand?: string, sku?: string, season?: string, fit?: string, material?: string, note?: string }} meta 商品图专用，其余可空
  * @property {'upload'|'seed'|'generated'} source
  * @property {string} createdAt ISO 时间
  * @property {number} usageCount
  * @property {boolean} archived 软删除标记（列表默认隐藏，T2 使用）
  */
+
+/** 文件名字段上限：够长（含中文与时间戳），又不至于把页面撑爆。 */
+export const FILE_NAME_MAX = 200
+
+/**
+ * 把用户给的文件名收敛成「可以安全展示」的字符串：去掉目录分隔符与控制字符。
+ * 只影响展示与搜索；落盘文件名一律用固定的 original / preview / thumb。
+ * @param {unknown} value
+ * @returns {string|null}
+ */
+export function normalizeFileName(value) {
+  if (typeof value !== 'string') return null
+  const cleaned = value
+    .replace(/[\\/]+/g, ' ')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .trim()
+    .slice(0, FILE_NAME_MAX)
+  return cleaned === '' ? null : cleaned
+}
 
 /**
  * @param {number} width
@@ -103,6 +124,7 @@ export function createAsset(input) {
     height,
     aspect,
     dominantColor: typeof raw.dominantColor === 'string' ? raw.dominantColor : null,
+    fileName: normalizeFileName(raw.fileName),
     meta: raw.meta !== null && typeof raw.meta === 'object' ? { ...raw.meta } : {},
     source,
     createdAt: typeof raw.createdAt === 'string' && raw.createdAt.length > 0 ? raw.createdAt : new Date(0).toISOString(),

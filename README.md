@@ -6,9 +6,39 @@
 
 ## 现在有什么
 
+- 插件骨架（T1）：`package.json` + `cordis.patch.yml` + `src/`（`domain` / `store` / `providers` / `pipeline` / `tools` / `web`）+ `prompts/` + `skills/`，能装进 DSH profile，面板先显示占位文案。
+- 领域模型与本地存储（T1）：槽位、素材、标签、配方、生成记录（`Run` / `StageRun` / `Attempt`），`data/index.json` + `data/assets/<id>/`，原子写 + 单写队列。
 - [架构](docs/ARCHITECTURE.md)：四类素材怎么建模、为什么必须分段出图、第三方 API 怎么适配、agent 与 skill 各自负责什么、「任务（Run）」怎么记录每一次执行。
 - [流水线细节](docs/PIPELINE.md)：每段的提示词模板、缓存键与失效条件、重试与预算、QA 判分、10 组验收样例、排错手册。
 - [任务链](docs/TASKS.md)：7 张任务卡（T1 无依赖），每张都写了「做到什么算完成」。
+
+## 开发 / 运行
+
+```sh
+pnpm install          # 零运行时依赖；首次需要（pnpm 会自动补）
+pnpm test             # 领域 / 存储 / 种子 / 插件加载 四组测试
+node scripts/seed.mjs            # 灌种子：12 条占位素材 + 2 个假生成记录（一成一败）
+node scripts/seed.mjs --clean    # 清数据：删掉 data/index.json 与 data/assets/
+```
+
+数据目录 `data/` 不入库（见 `.gitignore`）。种子图是 1×1 占位 PNG，**不能拿去调真实 API**。
+
+### 装进 DSH profile
+
+```sh
+# 1) 打包（在仓库根目录）
+npm pack                        # 产出 dsh-outfit-studio-0.1.0.tgz
+
+# 2) 把包放到稳定目录（不要放任务临时目录，否则 file: 依赖会断）
+#    ~/.dsh/plugin-packages/<任务ID>/
+
+# 3) 在 profile 里装上
+cd ~/.dsh/profiles/desktop
+pnpm add file:<上一步的 .tgz 绝对路径>
+# 然后把 dsh-outfit-studio 加进 profile package.json 的 dsh.profile.bundles，重启 DSH
+```
+
+装好后侧边栏面板出现「穿搭图工作室 · 占位面板」；健康检查 `GET /api/outfit/health` 返回 `{ ok: true }`。
 
 ## 一句话说清这个能力
 
@@ -64,7 +94,8 @@
 
 ## 本任务
 
-设计稿的 SPEC 在 [`docs/tasks/7db244e8-7f8b-4d47-9b1c-635e91c4bb68/SPEC.md`](docs/tasks/7db244e8-7f8b-4d47-9b1c-635e91c4bb68/SPEC.md)。
+- 设计稿（架构 + 流水线 + 任务链）的 SPEC：[`docs/tasks/7db244e8-7f8b-4d47-9b1c-635e91c4bb68/SPEC.md`](docs/tasks/7db244e8-7f8b-4d47-9b1c-635e91c4bb68/SPEC.md)。
+- T1（插件骨架 + 素材域模型 + 本地存储）的 SPEC：[`docs/tasks/6cc1549c-7813-4cf3-8b8f-1d3a75094810/SPEC.md`](docs/tasks/6cc1549c-7813-4cf3-8b8f-1d3a75094810/SPEC.md)。
 
 ## 未验证
 

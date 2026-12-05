@@ -1,0 +1,37 @@
+{
+  "name": "dsh-outfit-studio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "穿搭图工作室（DSH 插件）：素材 / 标签 / 配方 / 生成记录的领域模型与本地存储骨架",
+  "type": "module",
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./client": "./src/web/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "prompts",
+    "skills",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": []
+    }
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "seed": "node scripts/seed.mjs",
+    "clean": "node scripts/seed.mjs --clean"
+  }
+}

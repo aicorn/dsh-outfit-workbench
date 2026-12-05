@@ -11,8 +11,8 @@
  * 宿主只按文件头校验、原子落盘。
  */
 import { stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { makeAssetRoutes } from './routes/assets.js'
 import { makeTagRoutes } from './routes/tags.js'
 import { openStore } from './store/index.js'
@@ -31,8 +31,12 @@ export const VERSION = '0.2.0'
 /** 健康检查路径。 */
 export const HEALTH_PATH = '/api/outfit/health'
 
-/** 默认数据目录：仓库里的 `data/`（`OUTFIT_DATA_DIR` 可覆盖，测试与多场景用）。 */
-export const DEFAULT_DATA_DIR = process.env.OUTFIT_DATA_DIR ?? fileURLToPath(new URL('../data', import.meta.url))
+/** 默认数据目录：用户目录下的稳定位置（`OUTFIT_DATA_DIR` 可覆盖，测试与多场景用）。
+ *
+ * 为什么不放包内：插件装进 profile 后位于 `node_modules/dsh-outfit-studio/`，
+ * 升级 / 重装会把整目录换掉——素材会跟着一起消失。数据必须落在包外。
+ */
+export const DEFAULT_DATA_DIR = process.env.OUTFIT_DATA_DIR ?? join(homedir(), '.dsh', 'outfit-studio', 'data')
 
 /** 没有 webServer 就不注册路由（插件挂起，不报 broken）。 */
 export const inject = ['webServer']

@@ -22,7 +22,13 @@ node scripts/seed.mjs            # 灌种子：12 条占位素材 + 2 个假生�
 node scripts/seed.mjs --clean    # 清数据：删掉 data/index.json 与 data/assets/
 ```
 
-数据目录 `data/` 不入库（见 `.gitignore`）。种子图是 1×1 占位 PNG，**不能拿去调真实 API**。
+数据目录：**插件运行时默认写 `~/.dsh/outfit-studio/data`**（`OUTFIT_DATA_DIR` 可覆盖）。不要用包内目录——插件装进 profile 后位于 `node_modules/dsh-outfit-studio/`，升级会把整目录换掉，素材会跟着丢。仓库里的 `data/` 只给开发 / 测试用；种子图是 1×1 占位 PNG，**不能拿去调真实 API**。
+
+```sh
+# 想给「已装进 profile 的插件」灌种子 / 清空：
+node scripts/seed.mjs --data "$HOME/.dsh/outfit-studio/data"
+node scripts/seed.mjs --clean --data "$HOME/.dsh/outfit-studio/data"
+```
 
 ### 图库接口（本机回环，全部只在 127.0.0.1）
 

@@ -1,8 +1,9 @@
-# 任务链：6 张卡，按顺序做
+# 任务链：7 张卡，按顺序做
 
 > 配套 [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) 与 [`docs/PIPELINE.md`](PIPELINE.md)。
 > 每张卡都能独立开工、独立验收。T1 无依赖；后面每张只依赖它上一层的产物。
-> 工作台里这 6 张卡是**独立任务**（不是父任务的子任务）——父任务验收会级联完成子任务，未来工作会被误标完成。
+> 定位：本能力是「个人工作台」下的一个**场景**（架构 §13），所以 T7 专门做对接。
+> 工作台里这些卡是**独立任务**（不是父任务的子任务）——父任务验收会级联完成子任务，未来工作会被误标完成。
 
 | # | 标题 | 估时 | 依赖 | 优先级 |
 |---|---|---|---|---|
@@ -10,7 +11,8 @@
 | T2 | 图库页面 + 标签管理 | 360 | T1 | p2 |
 | T3 | 渠道配置 + 第三方生图适配层 | 420 | T1 | p2 |
 | T4 | 三段流水线 + 任务中心（重跑单段 / 取消） | 480 | T3 | p2 |
-| T5 | Agent 工具 + `outfit-designer` skill | 420 | T2、T4 | p2 |
+| T7 | 工作台场景对接（场景注册 + 会话绑定 + 进度/验收回写） | 360 | T1、T4 | p2 |
+| T5 | Agent 工具 + `outfit-designer` skill | 420 | T2、T4、T7 | p2 |
 | T6 | 10 组样例集 + 成本时延记录 + 使用文档 | 240 | T5 | p2 |
 
 ---
@@ -123,3 +125,24 @@
 - 给出下一步建议（换模型 / 加换脸后处理 / 调模板）。
 
 **注意**：会消耗上游 API 额度（10 组 × 3~6 次调用），执行前先与用户确认预算。
+
+---
+
+## T7 工作台场景对接（建议在 T4 之后、T5 之前做）
+
+**做什么**
+1. 场景注册：`cordis.patch.yml` 插 `@deepseek-ai/dsh-agent-preset`，description 带 `[scene] [home]`；客户端面板 key = `workbench.scene-home.<preset id>`；工作台侧边栏出现「穿搭」入口。开工前先检测已装工作台是否含 `scene-home` / `homePanelId`，没有就退化为菜单入口并明确告知用户。
+2. 场景工作区：读 `GET /api/workbench/scenes`，按 `presetId` 取 `workspacePath`（无则 `current`），保证会话与素材同处一个工作区。
+3. 会话绑定：从任务卡「用穿搭场景执行」开的会话，必须补 `POST /api/workbench/scenes/<sceneId>/sessions { sessionId }`；绑定失败要把原因写进状态行（否则 agent 侧所有 `workbench_*` 全被拒，只报「没有绑定场景」）。
+4. 任务 ↔ Run 关联：`WorkbenchLink{taskId, runId, role, thumbPath}`；一个任务可挂多个 Run，任务详情显示缩略图 + 最新状态。
+5. 回写：每完成一段调 `workbench_update_progress`；整单完成调 `workbench_request_completion`（由用户验收，场景不得自己标完成）；成功后把候选图缩略图挂回任务详情。
+6. 降级：工作台离线时场景仍可单独用（自带 Run 列表），不报错、不出现「执行 / 回挂」入口。
+
+**不做什么**：不改工作台表结构、不复刻日历与提醒、不把图片塞进工作台库。
+
+**验收（真机，不允许只断言代码里有调用）**
+- 工作台侧边栏出现「穿搭」入口，点进去是场景页面而不是聊天窗口。
+- 在某个工作任务卡点「用穿搭场景执行」→ 新会话里 agent 能调用 `workbench_update_progress` 成功、`workbench_save_task_memory` 成功；不做绑定时这两条应被拒（先做一次反证）。
+- 场景里跑完一个 Run → 任务详情出现缩略图，状态与最新 Run 一致；多轮 Run 按时间倒序。
+- 场景调 `workbench_request_completion` 后，任务进入待验收，**不会被场景自己标成已完成**。
+- 关掉工作台插件 → 场景仍能建 Run 出图，不报错。

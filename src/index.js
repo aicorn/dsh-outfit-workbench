@@ -26,7 +26,7 @@ export { makeTagRoutes, TAGS_PATH, TAG_PATH, TAG_MERGE_PATH } from './routes/tag
 export const name = 'outfit-studio'
 
 /** 本包版本：与 package.json 的 version 一致。 */
-export const VERSION = '0.2.0'
+export const VERSION = '0.2.1'
 
 /** 健康检查路径。 */
 export const HEALTH_PATH = '/api/outfit/health'

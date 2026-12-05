@@ -7,6 +7,7 @@
 > 所有改动（含微改）都写完整 SPEC；微改可以短，但下面结构不能少。
 
 - 范围（机器可读，可选；并行 / 多任务时填）：`README.md` `docs/ARCHITECTURE.md` `docs/PIPELINE.md` `docs/TASKS.md` `docs/tasks/7db244e8-7f8b-4d47-9b1c-635e91c4bb68/SPEC.md`
+- 完成：2026-12-05
 
 ## 用户目标
 
@@ -111,7 +112,7 @@
 
 - 改了哪些文件：`README.md`、`docs/ARCHITECTURE.md`、`docs/PIPELINE.md`、`docs/TASKS.md`、本 SPEC。
 - 怎么运行：纯文档，无运行命令；`git log` 可看本轮提交。
-- 验收证据（命令 + 输出 / 点击路径 + 截图）：`spec_check` 0 error；`spec_scope_check` locked=false；提交后 `git show --stat`。
+- 验收证据（命令 + 输出 / 点击路径 + 截图）：`spec_check` 0 error；`spec_scope_check` locked=false；工作台已提交 6 条任务草稿；`git show --stat` 见提交。
 - 反向验证（改坏了什么、哪条验收发现、恢复后结果）：未做——本交付无运行时代码，注入错误不适用；替代为结构校验（核对章节标题、任务标题是否真实存在）。
 - 未验证 / 已知限制：三段流水线的真实出图质量、各渠道参考图上限、费用与时延均未经真实 API 验证；任务 T3/T4 会实测并回写。
 

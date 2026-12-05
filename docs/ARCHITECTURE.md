@@ -74,6 +74,7 @@ Provenance  结果溯源（写在 output 素材上）
 - v1：`data/index.json`（素材 / 标签 / 配方 / 任务索引）+ `data/assets/<id>/original.png|preview.webp|thumb.webp`；原子写（临时文件 + rename）+ 单写队列，避免并发写坏。
 - 理由：与参考插件同构、零依赖、便于备份与迁移；素材量过千或需要检索时再迁 SQLite（表结构已按 3.2 设计，迁移是一次性脚本）。
 - 原始图一律保留，缩略图可重建（`rebuild-thumbs` 命令）。
+- 素材删除 = **软删除**（`archived=true`）：文件保留在磁盘，列表默认隐藏，历史 Run 的 provenance 仍然指得到原图。真要物理删除走「清理未使用素材」的维护命令，并明确告知会断掉历史链。
 
 ## 4. 三段合成流水线（核心）
 
@@ -198,6 +199,12 @@ draft ──创建──> queued ──开始──> running(P1) → running(P2)
 ### 7.4 错误分类
 
 `auth`（密钥错）/ `quota`（额度不足）/ `unsupported`（参考图超限 / 不支持编辑）/ `policy`（内容审核）/ `timeout`（超时）/ `upstream`（5xx）。任务置 `failed` 并记录出错段，保留原文，UI 给一句人话 + 处理建议；`timeout` / `upstream` 自动重试 1 次。
+
+### 7.5 评审用的视觉模型（P4 的前提）
+
+- P4 打分需要一个**能看图的聊天模型**，它不是生图模型：在设置里单独指定「评审模型」，可复用已配渠道里的 chat 模型，也可单独配一个 OpenAI 兼容 chat 端点。
+- **没配就不假装通过**：P4 降级为 `review=unavailable`，生成记录照常产出，但状态行明说「未做质检，请人工看」。
+- 评审 token 成本一并计入生成记录的 `costNote`，避免「以为只有生图花钱」。
 
 ## 8. 模块与目录
 

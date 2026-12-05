@@ -75,6 +75,8 @@ prompt: keep the person and the clothes in image 1 exactly the same; replace the
 
 判定：`face_match < 0.7` 或任一 `garment_fidelity.score < 0.65` 或 `pose_match < 0.6` → `fail`；`artifacts` 里出现严重项（多指、多脸、文字）也判 fail。
 
+打分用设置里的「评审模型」（架构 §7.5）。没配就跳过评分并把该段标 `review=unavailable`，不许默认放行。
+
 ## 3. 缓存与失效
 
 | 缓存 | 键 | 失效条件 |

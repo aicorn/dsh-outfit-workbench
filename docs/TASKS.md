@@ -49,7 +49,7 @@
 - `node scripts/seed.mjs` 后索引有 12 条素材、2 个任务，标签计数正确。
 - 传非法 slot / 非法状态跳转 → 抛错且不落盘。
 - 插件能被宿主加载，面板显示占位文案、无报错。
-- 能打成 `.tgz` 并装进 DSH profile（包放稳定目录，不要只留在任务 worktree 的 `dist/`——收尾会删，`file:` 依赖会指向不存在的路径）。
+- 能打成 `.tgz` 并装进 DSH profile（包放稳定目录，不要只留在任务 worktree 的 `dist/`——收尾会删，`file:` 依赖会指向不存在的路径）；包里要带 `skills/` 与 `prompts/`，T5 后加的 skill 也能随包安装。
 
 ---
 
@@ -62,6 +62,7 @@
 4. 筛选：标签组合 + 槽位 + 文件名搜索；刷新后条件可回退。
 5. 标签管理：重命名 / 合并（A 并入 B）/ 删除（级联清理素材引用），显示使用数。
 6. 批量操作：移动槽位、批量打标、删除（二次确认）。
+7. 入库规范化（v1 最小集）：商品图自动去白边 + 居中留白到统一画布；人脸/全身检测列为 v1.5，不在本卡。
 
 **验收**
 - 上传 6 张（上装 / 下装 / 脸 / 姿势 / 环境 / 帽子）→ 各归其位，缩略图正常。
@@ -77,7 +78,7 @@
 ## T3 渠道配置 + 第三方生图适配层
 
 **做什么**
-1. 渠道 CRUD：endpoint / key（只存本机）/ 模型目录 / 连通性测试；密钥脱敏显示。
+1. 渠道 CRUD：endpoint / key（只存本机）/ 模型目录 / 连通性测试 / 可选单价（用于成本估算）；密钥脱敏显示。
 2. 适配器：mock provider（无网络、可注入失败）+ 三个真实协议族——OpenAI Images（`/images/edits`，多图）、Seedream（`/images/generations` + JSON `image` 数组）、nanobanana（`aspect_ratio` / `image_size` 额外字段）。
 3. 能力声明 `{text2img, multiRef, refMax, mask, sizeStyle, maxCount}` + 降级路径（`refMax=1`、无 mask、仅文生图）。
 4. 队列：串行、并发 1–2、状态可查；错误分类 `auth/quota/unsupported/policy/timeout/upstream`；`timeout`/`upstream` 自动重试 1 次。
@@ -102,7 +103,7 @@
 2. P2 换装：一件一轮，固定顺序，每轮 ≤3 张图；支持只重跑某一轮。
 3. P3 场景：outfit + env，只改背景与光；无环境图按棚拍兜底、可跳过。
 4. P4 评审：视觉模型打 JSON（`face_match` / `garment_fidelity` / `pose_match` / `artifacts` / `verdict`），不过则单段返工，上限 2 次。
-5. **任务中心**：`Run`/`StageRun` 落库；任务列表（待执行 / 执行中第几段 / 成功 / 失败 / 取消）、详情（四段进度、每段输入输出、调用次数、耗时、错误原文）、重跑单段、整单重跑、取消、归档进结果库。
+5. **任务中心**：`Run`/`StageRun` 落库；任务列表（待执行 / 执行中第几段 / 成功 / 失败 / 取消）、详情（四段进度、每段输入输出、调用次数、耗时、估算成本、错误原文）、重跑单段、整单重跑、取消、归档进结果库。
 6. provenance 写进 output 素材；prompt 模板外置 `prompts/`，版本号影响缓存。
 
 **验收**
@@ -167,7 +168,7 @@
 **不做什么**：不改工作台表结构、不复刻日历与提醒、不把图片塞进工作台库。
 
 **验收（真机，不允许只断言代码里有调用）**
-- 工作台侧边栏出现「穿搭」入口，点进去是场景页面而不是聊天窗口。
+- 工作台侧边栏出现「穿搭」入口，点进去是场景页面而不是聊天窗口（T1 的占位面板 key 要升级成 `workbench.scene-home.<preset>`）。
 - 在某个工作任务卡点「用穿搭场景执行」→ 新会话里 agent 能调用 `workbench_update_progress` 成功、`workbench_save_task_memory` 成功；不做绑定时这两条应被拒（先做一次反证）。
 - 场景里跑完一个 Run → 任务详情出现缩略图，状态与最新 Run 一致；多轮 Run 按时间倒序。
 - 场景调 `workbench_request_completion` 后，任务进入待验收，**不会被场景自己标成已完成**。

@@ -310,12 +310,17 @@ prompts/        prompt 模板（按 stage 与 promptVersion 分文件）
 ### 13.3 数据契约（关联实体）
 
 ```text
-WorkbenchLink
+WorkbenchLink（场景侧存）
   taskId          工作台任务 id
   runId           本场景的 Run id
   role            plan（排期）| generate（出图）| review（返工）
   thumbPath       挂回任务详情的缩略图
   createdAt
+
+工作台侧对应表（已存在，不要新建）
+  task_artifacts(task_id, session_id, kind_code, title, path, category_code, meta_json)  ← 挂缩略图走这里
+  task_sessions(task_id, session_id, role_code, workspace)                               ← 会话登记走这里
+  scene_bindings(preset_id, workspace_path)                                              ← 场景工作区从这里读
 ```
 
 - 一个工作台任务可关联多个 Run（同一套衣服换姿势、换场景各跑一轮），任务详情按时间倒序，列表状态取**最新 Run** 的阶段。

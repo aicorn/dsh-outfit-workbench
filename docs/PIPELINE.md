@@ -1,0 +1,140 @@
+# 穿搭图流水线细节（P1–P4）
+
+> 配套 [`docs/ARCHITECTURE.md`](ARCHITECTURE.md)。这张纸回答的是实现问题：每段怎么拼提示词、喂几张图、什么时候缓存命中、失败怎么重来、什么算不合格。
+
+## 1. 端到端时序
+
+```text
+用户/agent: 「用蓝色牛仔外套配黑裤，站在雨夜街头」
+   │
+   ├─ resolve_slots   → {outer: a12, bottom: a07, face: f3, pose: p2, env: e9}
+   ├─ create_run      → Run(status=queued)  + Recipe 快照（模型/比例/promptVersion）
+   │
+   ├─ P1 face+pose    → base.png        [命中 ModelSheet 则跳过]
+   ├─ P2 外套         → outfit_1.png
+   ├─ P2 下装         → outfit_2.png
+   ├─ P3 env          → final.png
+   ├─ P4 QA 打分      → pass? 归档 : 重跑该段（≤2 次）
+   └─ Run(status=succeeded) → 2~4 张候选
+```
+
+每段都写一条 `StageRun`：输入素材 id、模型、产出路径、是否命中缓存、耗时、错误。
+
+## 2. 提示词模板（外置 `prompts/`，按版本号管理）
+
+### P1 模特底图
+
+```text
+refs: [face, pose]
+prompt: full body fashion photo of the person in image 1, standing exactly in the pose of
+        image 2, wearing a plain fitted light-grey base layer (tshirt + leggings), neutral
+        expression, soft even studio light, seamless light-grey background, sharp focus on
+        face, natural skin texture, no text, no logo
+negative: extra fingers, deformed hands, cropped feet, extra limbs, text, watermark,
+          busy background, heavy makeup
+size: ratio 3:4（渠道按档位映射）
+```
+
+### P2 换装（一件一轮）
+
+```text
+refs: [上一轮产物, 本件商品图]  (可选第三张：细节图)
+prompt: the person in image 1 is now wearing the garment from image 2.
+        Replace the {category} completely: {color}, {material}, {fit}, {details}.
+        Keep the face, body shape, pose, background and all other garments unchanged.
+        Natural drape and folds, realistic fabric texture, correct proportions.
+        No text, no watermark.
+```
+
+顺序：`outer → top → bottom → shoes → hat → socks → bag → accessory`。
+`{color}/{material}/{fit}/{details}` 来自商品图标签；标签缺失时退回「按图判断」并在任务详情标注 `description=partial`。
+
+### P3 场景
+
+```text
+refs: [outfit, env]   // env 可缺省
+prompt: keep the person and the clothes in image 1 exactly the same; replace the background
+        with the scene in image 2. Match light direction, color temperature and shadow
+        direction. Add realistic contact shadow. Cinematic depth of field, no text.
+```
+
+缺 env 时：`studio seamless backdrop, soft key light from 45° left, subtle shadow`。
+
+### P4 视觉评分（要求返回 JSON）
+
+```json
+{
+  "face_match": 0.0,
+  "garment_fidelity": [{"category": "outer", "score": 0.0}, {"category": "bottom", "score": 0.0}],
+  "pose_match": 0.0,
+  "artifacts": ["extra finger", "warped shoe"],
+  "verdict": "pass | fail",
+  "reason": "一句话"
+}
+```
+
+判定：`face_match < 0.7` 或任一 `garment_fidelity.score < 0.65` 或 `pose_match < 0.6` → `fail`；`artifacts` 里出现严重项（多指、多脸、文字）也判 fail。
+
+打分用设置里的「评审模型」（架构 §7.5）。没配就跳过评分并把该段标 `review=unavailable`，不许默认放行。
+
+## 3. 缓存与失效
+
+| 缓存 | 键 | 失效条件 |
+|---|---|---|
+| ModelSheet（P1） | `hash(faceId, poseId, aspect, model, promptVersion)` | 换脸图 / 换姿势图 / 改比例 / 换模型 / P1 模板版本变 |
+| P2 段产物 | 隐含在 StageRun 链里 | 上一段产物变、本件商品图变、本件模板版本变 |
+
+只换一件下装时：P1 命中缓存、其它件复用，只有下装那段及其后的 P3/P4 重算。
+
+## 4. 重试、预算与取消
+
+| 情况 | 处理 |
+|---|---|
+| `timeout` / `upstream` | 自动重试 1 次（同段同参数） |
+| `auth` / `quota` | 不重试，任务停在该段，提示处理密钥 / 额度 |
+| `unsupported` | 不重试，走能力降级（见架构 §7.3）或提示换渠道 |
+| `policy` | 不重试，保留审核原文，建议换素材 / 换措辞 |
+| QA 判 fail | 最多返工 2 次：脸不像→重跑 P1；某件不对→重跑该件 P2；背景不对→重跑 P3 |
+| 超预算 | 调用数超过 `1 + 件数 + 1 + 2` 即停，错误 `budget_exhausted` |
+| 用户取消 | `queued`/`running` 可取消；当前在途请求丢弃结果，状态 `canceled`，已产出的段保留可查 |
+
+## 5. 任务详情要展示什么
+
+- 四段进度条（P1/P2×N/P3/P4），当前段高亮；
+- 每段一行：输入素材缩略图、模型、`cacheHit`、调用次数、耗时、错误；
+- 汇总：调用 N 次 / 缓存 M 次 / 总耗时 / 估算成本；
+- 操作：重跑该段、整单重跑、取消（未结束）、归档结果。
+
+## 6. 验收样例集（T6 用这 10 组）
+
+| # | 场景 | 关键观察 |
+|---|---|---|
+| 1 | 单上装 | 基础链路通，脸像不像 |
+| 2 | 上下装 | 下装是否穿在腿上而不是画到上身 |
+| 3 | 加上外套 | 三层叠加后比例是否失真 |
+| 4 | 帽 / 袜 / 鞋 | 小件是否被忽略或画错位置 |
+| 5 | 无环境图 | P3 走棚拍兜底、任务详情标 `skipped` |
+| 6 | 换姿势 | 同一套衣服换姿势后服装是否还一致 |
+| 7 | `refMax=1` 渠道 | 降级路径是否按预期、是否明说 |
+| 8 | 脸不像 | QA 是否判 fail、返工后是否如实报告 |
+| 9 | 审核拒绝 | `policy` 错误是否保留原文、是否不重试 |
+| 10 | 两任务并发 | 队列串行、结果不串、缓存不互相污染 |
+
+每组记录：调用次数、缓存命中、总耗时、QA 结论、失败原因原文。跑不了的组（例如本机没有 `refMax=1` 的渠道）标 `skipped` 并写明原因，不许悄悄删组。
+
+## 7. 排错手册
+
+| 现象 | 先看什么 | 常见原因 |
+|---|---|---|
+| 出图糊 / 像平铺图 | 是否走了 P1→P2 而不是一步直出 | 跳段或素材槽位选错 |
+| 裤子画到上半身 | P2 是否一次塞多件 | 没按一件一轮 |
+| 脸不像 | P1 的脸图质量、`face_match` 分数 | 脸图遮挡 / 分辨率低 / 模型不擅长人脸 |
+| 服装颜色偏 | 商品图标签是否有颜色 | 标签缺失，模型只能猜 |
+| `unsupported` | 渠道 `refMax` | 参考图超过上限，需降级 |
+| 同一个任务第二次跑结果不同 | 是否命中缓存 | 未命中（换了模型 / 模板版本）属正常 |
+
+## 8. 未决问题
+
+1. 是否需要引入换脸 / 换装专用模型做后处理（依赖 T6 实测结论）。
+2. P3 是否可以与 P2 最后一轮合并成一次调用（省一次钱，但会削弱「只改背景」的约束）。
+3. 素材是否需要「授权 / 版权」字段（商用前需要，v1 暂不做）。

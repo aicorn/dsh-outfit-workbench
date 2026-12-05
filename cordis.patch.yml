@@ -1,0 +1,5 @@
+# 穿搭图工作室：宿主半（数据接口）+ 客户端占位面板。
+# 客户端面板在 src/web/client.js 里注册，key 为 outfit.studio（T7 升级成 workbench.scene-home.<preset>）。
+- insert:
+    - id: outfit-studio
+      name: dsh-outfit-studio

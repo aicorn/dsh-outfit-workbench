@@ -118,7 +118,7 @@ prompt: keep the person and the clothes in image 1 exactly the same; replace the
 | 9 | 审核拒绝 | `policy` 错误是否保留原文、是否不重试 |
 | 10 | 两任务并发 | 队列串行、结果不串、缓存不互相污染 |
 
-每组记录：调用次数、缓存命中、总耗时、QA 结论、失败原因原文。
+每组记录：调用次数、缓存命中、总耗时、QA 结论、失败原因原文。跑不了的组（例如本机没有 `refMax=1` 的渠道）标 `skipped` 并写明原因，不许悄悄删组。
 
 ## 7. 排错手册
 

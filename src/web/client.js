@@ -1542,6 +1542,16 @@ window.__ModuleLoader__.load({
       output: '结果',
     }
 
+    /** 参考图按槽位选：点一个槽位 → 从图库挑，或当场从本机导入。顺序固定（人 → 衣服 → 环境）。 */
+    const REF_SLOTS = Object.freeze([
+      { slot: 'person.pose', label: '全身照' },
+      { slot: 'person.face', label: '正脸' },
+      { slot: 'product.top', label: '上装' },
+      { slot: 'product.bottom', label: '下装' },
+      { slot: 'product.outer', label: '外套' },
+      { slot: 'scene.env', label: '环境' },
+    ])
+
     /** 顶部两个页签（图库 / 生图）。 */
     function StudioPanel() {
       const [tab, setTab] = useState('gallery')
@@ -1606,7 +1616,9 @@ window.__ModuleLoader__.load({
       const [jobs, setJobs] = useState([])
       const [selectedKey, setSelectedKey] = useState('')
       const [prompt, setPrompt] = useState('')
-      const [picked, setPicked] = useState([])
+      const [slotPicks, setSlotPicks] = useState({})
+      /** 正在给哪个槽位选图（null = 没开选图面板）。 */
+      const [pickingSlot, setPickingSlot] = useState(null)
       const [size, setSize] = useState('')
       const [count, setCount] = useState(1)
       const [job, setJob] = useState(null)
@@ -1681,45 +1693,44 @@ window.__ModuleLoader__.load({
       const sizeOptions = (snapshot?.sizeOptions ?? {})[capability.sizeStyle] ?? ['1024x1024']
       const effectiveSize = size !== '' && sizeOptions.includes(size) ? size : sizeOptions[0]
       const refMax = capability.refMax ?? 0
+      /** 按槽位顺序取已选的素材 id（顺序稳定，发给上游就是「人 → 衣服 → 环境」）。 */
+      const pickedIds = REF_SLOTS.map((entry) => slotPicks[entry.slot]).filter((id) => typeof id === 'string' && id !== '')
+      const picked = pickedIds
       const overLimit = refMax === 0 ? picked.length > 0 : picked.length > refMax
       const canGenerate = current !== null && current.channel.usable === true && !busy && !overLimit
 
-      const togglePick = (id) => setPicked((previous) => (previous.includes(id) ? previous.filter((item) => item !== id) : [...previous, id]))
+      /**
+       * 挑一张素材填进槽位（点缩略图）。
+       * @param {string} slot
+       * @param {string} assetId
+       */
+      const assignSlot = (slot, assetId) => {
+        setSlotPicks((previous) => ({ ...previous, [slot]: assetId }))
+        setPickingSlot(null)
+      }
 
       /**
-       * 从本机导入参考图：先入库（槽位 style.ref），再按上限自动勾上。
+       * 给某个槽位从本机导入一张图：按该槽位入库，再自动填进槽位。
+       * @param {string} slot
        * @param {File[]} files
        */
-      const importRefs = async (files) => {
-        if (files.length === 0) return
+      const importIntoSlot = async (slot, files) => {
+        const file = files[0]
+        if (file === undefined) return
         setBusy(true)
-        let imported = 0
-        let selected = 0
-        let room = Math.max(0, refMax - picked.length)
-        for (const file of files) {
-          try {
-            const payload = await prepareUploadPayload(file, 'style.ref', FALLBACK_POLICY)
-            const saved = await postJson(API.assets, payload)
-            const asset = saved?.asset
-            if (asset === undefined) continue
-            imported += 1
+        try {
+          const payload = await prepareUploadPayload(file, slot, FALLBACK_POLICY)
+          const saved = await postJson(API.assets, payload)
+          const asset = saved?.asset
+          if (asset !== undefined) {
             setAssets((previous) => [asset, ...previous.filter((item) => item.id !== asset.id)])
-            if (room > 0) {
-              setPicked((previous) => (previous.includes(asset.id) ? previous : [...previous, asset.id]))
-              selected += 1
-              room -= 1
-            }
-          } catch (error) {
-            setError(`${file.name}：${error.message}`)
+            assignSlot(slot, asset.id)
+            setNotice(`已导入「${SLOT_SHORT[slot] ?? slot}」：${file.name}`)
           }
-        }
-        setBusy(false)
-        if (imported > 0) {
-          setNotice(
-            selected === imported
-              ? `已导入并选中 ${imported} 张`
-              : `已导入 ${imported} 张，自动选了 ${selected} 张（这个模型上限 ${refMax} 张）`,
-          )
+        } catch (error) {
+          setError(`${file.name}：${error.message}`)
+        } finally {
+          setBusy(false)
         }
       }
 
@@ -1962,56 +1973,108 @@ window.__ModuleLoader__.load({
                 h('label', { style: styles.fieldLabel }, '参考图'),
                 h('span', { style: styles.small }, `已选 ${picked.length} 张`),
                 h('span', { style: { ...styles.small, color: picked.length > refMax ? colors.error : colors.dimmed } }, `（上限 ${refMax}）`),
-                // 从本机导入：入库（槽位 style.ref）并自动选中，省得来回切到「图库」再回来
-                h(
-                  'label',
-                  { style: { ...styles.buttonSmall, marginLeft: 'auto', cursor: 'pointer' }, title: '从本机选图：会先存进图库，再自动勾上' },
-                  '＋ 导入图片',
-                  h('input', {
-                    type: 'file',
-                    accept: 'image/*',
-                    multiple: true,
-                    style: { display: 'none' },
-                    onChange: (event) => {
-                      const files = [...(event.target.files ?? [])]
-                      event.target.value = ''
-                      void importRefs(files)
-                    },
-                  }),
-                ),
               ),
+              // 六个槽位：点一下 → 从图库挑 / 当场从本机导入；再点可换或清除
               h(
                 'div',
-                {
-                  style: { display: 'flex', flexDirection: 'column', gap: '6px' },
-                  onDragOver: (event) => event.preventDefault(),
-                  onDrop: (event) => {
-                    event.preventDefault()
-                    void importRefs([...(event.dataTransfer?.files ?? [])])
-                  },
-                },
-                assets.length === 0
-                  ? h('div', { style: styles.empty }, '还没有素材：点「＋ 导入图片」，或直接把图拖到这里')
-                  : h(
-                      'div',
-                      { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, 64px)', gap: '6px', maxHeight: '188px', overflow: 'auto' } },
-                      assets.slice(0, 40).map((asset) =>
-                        h(
+                { style: { display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '6px' } },
+                REF_SLOTS.map((entry) => {
+                  const assetId = slotPicks[entry.slot]
+                  const asset = assets.find((item) => item.id === assetId)
+                  const active = pickingSlot === entry.slot
+                  return h(
+                    'div',
+                    {
+                      key: entry.slot,
+                      style: {
+                        border: `1px solid ${asset === undefined ? colors.border2 : colors.accent}`,
+                        borderRadius: colors.radiusSm,
+                        background: active ? colors.layer2 : colors.layer,
+                        overflow: 'hidden',
+                        cursor: 'pointer',
+                        ...(active ? { boxShadow: `0 0 0 1px ${colors.accent}` } : {}),
+                      },
+                      onClick: () => setPickingSlot(active ? null : entry.slot),
+                      title: asset === undefined ? `给「${entry.label}」选一张图` : `${asset.fileName ?? asset.id}（点一下可换）`,
+                    },
+                    asset === undefined
+                      ? h(
                           'div',
-                          {
-                            key: asset.id,
-                            style: picked.includes(asset.id) ? styles.refPickOn : styles.refPick,
-                            onClick: () => togglePick(asset.id),
-                            title: `${asset.fileName ?? asset.id} · ${asset.slot}`,
-                          },
-                          h('img', { src: `${API.assetFile}?id=${encodeURIComponent(asset.id)}&which=thumb`, alt: asset.fileName ?? asset.id, style: styles.refPickImage }),
-                          // 和原型一样：缩略图下面标出槽位（哪张是人、哪张是衣服，一眼看得出）
-                          h('div', { style: { padding: '2px 4px', fontSize: '10px', color: picked.includes(asset.id) ? colors.primary : colors.dimmed, borderTop: `1px solid ${colors.border}`, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, SLOT_SHORT[asset.slot] ?? asset.slot),
-                        ),
-                      ),
+                          { style: { ...styles.refPickImage, display: 'flex', alignItems: 'center', justifyContent: 'center', color: colors.dimmed, fontSize: '16px' } },
+                          '＋',
+                        )
+                      : h('img', { src: `${API.assetFile}?id=${encodeURIComponent(asset.id)}&which=thumb`, alt: entry.label, style: styles.refPickImage }),
+                    h(
+                      'div',
+                      { style: { padding: '2px 4px', fontSize: '10px', textAlign: 'center', color: asset === undefined ? colors.dimmed : colors.primary, borderTop: `1px solid ${colors.border}`, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } },
+                      entry.label,
                     ),
-                overLimit ? h('span', { style: { ...styles.small, color: colors.error } }, refMax === 0 ? '这个模型只能文生图，不能给参考图' : `这个模型最多 ${refMax} 张参考图，先去掉几张`) : null,
+                  )
+                }),
               ),
+              pickingSlot === null
+                ? null
+                : h(
+                    'div',
+                    { style: { border: `1px solid ${colors.accent}`, borderRadius: colors.radiusSm, padding: '8px', display: 'flex', flexDirection: 'column', gap: '8px' } },
+                    h(
+                      'div',
+                      { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
+                      h('span', { style: styles.small }, `给「${(REF_SLOTS.find((entry) => entry.slot === pickingSlot) ?? {}).label ?? pickingSlot}」选一张`),
+                      h(
+                        'label',
+                        { style: { ...styles.buttonSmall, marginLeft: 'auto', cursor: 'pointer' }, title: '从本机选一张，直接存进这个槽位' },
+                        '从本机选…',
+                        h('input', {
+                          type: 'file',
+                          accept: 'image/*',
+                          style: { display: 'none' },
+                          onChange: (event) => {
+                            const files = [...(event.target.files ?? [])]
+                            event.target.value = ''
+                            void importIntoSlot(pickingSlot, files)
+                          },
+                        }),
+                      ),
+                      slotPicks[pickingSlot] === undefined
+                        ? null
+                        : h(
+                            'button',
+                            {
+                              type: 'button',
+                              style: styles.buttonSmall,
+                              onClick: () => {
+                                setSlotPicks((previous) => {
+                                  const next = { ...previous }
+                                  delete next[pickingSlot]
+                                  return next
+                                })
+                                setPickingSlot(null)
+                              },
+                            },
+                            '清除',
+                          ),
+                    ),
+                    assets.length === 0
+                      ? h('div', { style: styles.empty }, '图库里还没有素材：点右上「从本机选…」导一张')
+                      : h(
+                          'div',
+                          { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, 56px)', gap: '6px', maxHeight: '160px', overflow: 'auto' } },
+                          assets.slice(0, 60).map((asset) =>
+                            h(
+                              'div',
+                              {
+                                key: asset.id,
+                                style: { ...(pickingSlot !== null && slotPicks[pickingSlot] === asset.id ? styles.refPickOn : styles.refPick), width: '56px' },
+                                onClick: () => assignSlot(pickingSlot, asset.id),
+                                title: `${asset.fileName ?? asset.id} · ${SLOT_SHORT[asset.slot] ?? asset.slot}`,
+                              },
+                              h('img', { src: `${API.assetFile}?id=${encodeURIComponent(asset.id)}&which=thumb`, alt: asset.fileName ?? asset.id, style: styles.refPickImage }),
+                            ),
+                          ),
+                        ),
+                  ),
+              overLimit ? h('span', { style: { ...styles.small, color: colors.error } }, refMax === 0 ? '这个模型只能文生图，不能给参考图' : `这个模型最多 ${refMax} 张参考图，先去掉几张`) : null,
             ),
             h(
               'button',

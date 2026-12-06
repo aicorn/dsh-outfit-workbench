@@ -254,6 +254,9 @@ test('plugin: 渠道页签的组件能在假 React 里渲染出来（不崩、�
     assert.ok(texts.some((text) => text.includes('还没有出图')), '没出过图时舞台要给占位')
     assert.ok(texts.some((text) => text.includes('已选 0 张')), '参考图要显示已选张数')
     assert.ok(texts.some((text) => text.includes('上限 5')), '参考图要显示模型上限')
+    for (const slotLabel of ['全身照', '正脸', '上装', '下装', '外套', '环境']) {
+      assert.ok(texts.includes(slotLabel), `参考图要按槽位选：缺「${slotLabel}」`)
+    }
 
     render(React.createElement(ChannelSettingsDrawer, {
       snapshot,

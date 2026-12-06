@@ -32,9 +32,10 @@ test('plugin: 宿主半导出 name / inject / apply，apply 注册健康检查�
   }
 
   host.apply(ctx)
-  assert.equal(registered.length, 1)
-  assert.equal(registered[0].path, '/api/outfit/health')
-  assert.equal(registered[0].handler, host.healthHandler)
+  assert.equal(registered.length, host.createRoutes({ getStore: async () => null }).length, 'apply 必须注册 createRoutes 的全部路由')
+  assert.ok(registered.some((route) => route.path === '/api/outfit/health'), '健康检查必须在路由表里')
+  assert.ok(registered.some((route) => route.path === '/api/outfit/gallery'), '图库快照必须在路由表里（T2）')
+  assert.ok(registered.every((route) => route.kind === 'exact'), 'DSH webServer 只支持 exact 路径')
   assert.match(effectLabel, /outfit-studio/)
 })
 
@@ -69,10 +70,25 @@ test('plugin: 健康检查返回 ok + 版本，非回环地址 403', async () =>
   assert.equal(forbidden.statusCode, 403)
 })
 
-test('plugin: 客户端模块能加载并注册占位面板', async () => {
+test('plugin: 场景注册契约（§13.6）：预设 id / [scene] [home] / 面板 key 三处必须一致', async () => {
+  const patch = await readFile(join(REPO_ROOT, 'cordis.patch.yml'), 'utf8')
+  const clientSource = await readFile(join(REPO_ROOT, 'src', 'web', 'client.js'), 'utf8')
+
+  // 预设：id=outfit，description 以 [scene] 开头并带 [home]
+  assert.match(patch, /id:\s*outfit\b/, 'cordis.patch.yml 里要有 config.id: outfit')
+  assert.match(patch, /description:\s*'\[scene\] \[home\]/, "description 必须以 '[scene] [home]' 开头")
+  assert.match(patch, /name:\s*'@deepseek-ai\/dsh-agent-preset'/, '场景必须插 agent-preset')
+  // 面板 key 跟预设 id 对上，否则点场景落回普通聊天窗口（白屏都没提示）
+  assert.match(clientSource, /workbench\.scene-home\.outfit/, 'client 面板 key 必须是 workbench.scene-home.<预设 id>')
+  assert.match(clientSource, /width: '100%'/, '面板要自己撑满（§13.6）')
+  assert.match(clientSource, /alignSelf: 'stretch'/, '面板要自己撑满（§13.6）')
+})
+
+test('plugin: 客户端模块能加载并注册图库面板（T2 起不再是占位）', async () => {
   const clientPath = join(REPO_ROOT, 'src', 'web', 'client.js')
   const source = await readFile(clientPath, 'utf8')
   assert.match(source, /__ModuleLoader__/, '客户端必须通过 __ModuleLoader__.load 注册')
+  assert.match(source, /穿搭图库/, '面板标题应是真图库')
 
   /** @type {any} */
   let captured = null
@@ -94,9 +110,11 @@ test('plugin: 客户端模块能加载并注册占位面板', async () => {
   assert.equal(captured.id, 'dsh-outfit-studio')
 
   const React = {
-    createElement(type, props, ...children) {
-      return { type, props: props ?? {}, children }
-    },
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
+    useEffect: () => {},
+    useMemo: (factory) => factory(),
+    useCallback: (fn) => fn,
   }
   const moduleReturn = captured.factory((id) => {
     if (id === 'react') return React
@@ -124,27 +142,9 @@ test('plugin: 客户端模块能加载并注册占位面板', async () => {
   moduleReturn.apply(ctx)
   assert.equal(panels.length, 1)
   assert.equal(panels[0].slot.name, 'main')
-  assert.equal(panels[0].slot.key, 'outfit.studio')
-
-  // 组件能渲染出占位文案
-  const tree = panels[0].component({})
-  const texts = []
-  const walk = (node) => {
-    if (node === null || node === undefined) return
-    if (typeof node === 'string') {
-      texts.push(node)
-      return
-    }
-    if (Array.isArray(node)) {
-      for (const child of node) walk(child)
-      return
-    }
-    if (node.children) for (const child of node.children) walk(child)
-  }
-  walk(tree)
-  const rendered = texts.join(' ')
-  assert.match(rendered, /占位面板/)
-  assert.match(rendered, /T1/)
+  assert.equal(panels[0].slot.key, 'workbench.scene-home.outfit')
+  assert.equal(typeof panels[0].component, 'function', '注册进来的应该是图库组件')
+  assert.equal(typeof moduleReturn.__internals.fitWithin, 'function', '图像算法要能被 Node 单测引用')
 
   delete globalThis.window
 })

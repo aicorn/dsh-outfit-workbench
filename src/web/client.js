@@ -1,74 +1,1289 @@
 /**
  * 穿搭图工作室 · 客户端半（浏览器侧）。
  *
- * T1 只做一块占位面板：证明插件能装进 DSH、能挂到面板槽位、能显示文案。
- * 图库 / 标签 / 任务中心在 T2、T4 换成真面板；T7 会把面板 key 升级成
- * `workbench.scene-home.<preset>` 并按场景工作区解析数据目录。
+ * T2 把 T1 的占位面板换成真图库：
+ * - 导入（点选 / 拖拽 / 拖到某个分区）→ 浏览器 canvas 生成 preview(≤1024) / thumb(256)，
+ *   原图字节原样上传（宿主按文件头校验后原子落盘）；
+ * - 8 个分区按槽位归位，空分区保留占位；
+ * - 打标（受控维度 + 自由标签，单个与批量）、按标签组合 + 槽位 + 文件名筛选；
+ * - 标签管理：改名 / 合并 / 删除（显示使用数）；
+ * - 批量：移动槽位 / 批量打标 / 删除（二次确认）；有历史引用的图走归档。
+ *
+ * 为什么图像处理在这里：仓库零运行时依赖（架构 §3.3），Node 端没有解码器。
+ * 纯算法（fitWithin / toQuery / dominantColorFromRgba / buildUploadPayload）导出在
+ * `__internals` 上，Node 侧单测直接引用同一份实现，避免两边漂移。
  */
 window.__ModuleLoader__.load({
   id: 'dsh-outfit-studio',
   factory(require) {
     const React = require('react')
     const h = React.createElement
+    const { useState, useEffect, useMemo, useCallback } = React
 
-    /** 面板 key（T7 升级成 workbench.scene-home.<preset id>）。 */
-    const PANEL_KEY = 'outfit.studio'
+    /**
+     * 面板 key：`workbench.scene-home.<预设 id>`（架构 §13.6 的硬约定）。
+     * 预设 id 在 cordis.patch.yml 里是 `outfit`；两处必须一致，否则点场景落回普通聊天窗口。
+     */
+    const PANEL_KEY = 'workbench.scene-home.outfit'
 
-    /** 占位文案：用户一眼能看出「插件装上了、下一张卡做什么」。 */
-    const LINES = [
-      '素材、标签、配方与生成记录的领域模型已就绪（T1）。',
-      '图库与标签管理在 T2 接上；渠道与生图适配在 T3；任务中心在 T4。',
-      '数据落在本机 data/index.json 与 data/assets/<id>/。',
-    ]
+    /** 宿主接口（与 src/routes/*.js 的常量一一对应）。 */
+    const API = {
+      gallery: '/api/outfit/gallery',
+      assets: '/api/outfit/assets',
+      asset: '/api/outfit/asset',
+      assetFile: '/api/outfit/asset-file',
+      batch: '/api/outfit/assets/batch',
+      tags: '/api/outfit/tags',
+      tag: '/api/outfit/tag',
+      tagMerge: '/api/outfit/tag-merge',
+    }
+
+    /** 筛选条件存这里（面板关掉再打开，条件还在）。 */
+    const FILTER_KEY = 'outfit.gallery.filters'
+
+    /** 受控维度的人话名（与 src/domain/tag.js 一致）。 */
+    const DIMENSION_LABELS = {
+      season: '季节',
+      style: '风格',
+      occasion: '场合',
+      gender: '性别',
+      color: '颜色',
+      material: '材质',
+      brand: '品牌',
+      free: '自由',
+    }
+    const DIMENSION_ORDER = ['season', 'style', 'occasion', 'gender', 'color', 'material', 'brand', 'free']
+
+    /** 兜底策略：宿主没回来之前也能用（值必须与 src/domain/image.js 的 IMAGE_POLICY 一致）。 */
+    const FALLBACK_POLICY = { previewMaxEdge: 1024, thumbMaxEdge: 256, maxUploadBytes: 24 * 1024 * 1024 }
+
+    // ─── 纯函数（Node 单测直接引用） ───────────────────────────────────────
+
+    /**
+     * 长边缩到 maxEdge 以内，保持宽高比。
+     * @param {number} width
+     * @param {number} height
+     * @param {number} maxEdge
+     * @returns {{ width: number, height: number }}
+     */
+    function fitWithin(width, height, maxEdge) {
+      if (!(width > 0) || !(height > 0) || !(maxEdge > 0)) {
+        throw new Error(`尺寸必须是正数：${width}×${height} / ${maxEdge}`)
+      }
+      const longEdge = Math.max(width, height)
+      if (longEdge <= maxEdge) return { width: Math.round(width), height: Math.round(height) }
+      const scale = maxEdge / longEdge
+      return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) }
+    }
+
+    /**
+     * 筛选条件 → 查询串（标签多值、槽位多值、文件名、是否含归档）。
+     * @param {{ slots?: string[], tags?: string[], q?: string, includeArchived?: boolean }} filters
+     * @returns {string} 以 `?` 开头；没有条件时返回空串
+     */
+    function toQuery(filters) {
+      const params = new URLSearchParams()
+      for (const slot of filters.slots ?? []) params.append('slot', slot)
+      for (const tag of filters.tags ?? []) params.append('tag', tag)
+      if ((filters.q ?? '').trim() !== '') params.set('q', filters.q.trim())
+      if (filters.includeArchived === true) params.set('includeArchived', '1')
+      const text = params.toString()
+      return text === '' ? '' : `?${text}`
+    }
+
+    /**
+     * 从 RGBA 像素里取平均色（跳过全透明像素），给卡片做占位底色。
+     * @param {ArrayLike<number>} rgba
+     * @param {string} [fallbackHex]
+     * @returns {string} `#rrggbb`
+     */
+    function dominantColorFromRgba(rgba, fallbackHex = '#8a8a8e') {
+      let r = 0
+      let g = 0
+      let b = 0
+      let count = 0
+      for (let i = 0; i + 3 < rgba.length; i += 4) {
+        if (rgba[i + 3] < 16) continue
+        r += rgba[i]
+        g += rgba[i + 1]
+        b += rgba[i + 2]
+        count += 1
+      }
+      if (count === 0) return fallbackHex
+      const hex = (value) => Math.round(value / count).toString(16).padStart(2, '0')
+      return `#${hex(r)}${hex(g)}${hex(b)}`
+    }
+
+    /**
+     * 组一次上传请求体（纯函数：方便单测确认字段齐全）。
+     * @param {{ fileName: string, slot: string, original: string, preview: string, thumb: string, width: number, height: number, dominantColor?: string, tags?: string[] }} input
+     * @returns {Record<string, unknown>}
+     */
+    function buildUploadPayload(input) {
+      if (typeof input?.original !== 'string' || !input.original.startsWith('data:')) {
+        throw new Error('缺少 original（原图 data URL）')
+      }
+      if (typeof input?.slot !== 'string' || input.slot === '') throw new Error('缺少 slot')
+      return {
+        fileName: typeof input.fileName === 'string' && input.fileName !== '' ? input.fileName : '未命名图片',
+        slot: input.slot,
+        original: input.original,
+        preview: input.preview,
+        thumb: input.thumb,
+        width: input.width,
+        height: input.height,
+        dominantColor: input.dominantColor ?? null,
+        tags: input.tags ?? [],
+      }
+    }
+
+    // ─── 浏览器图片处理 ───────────────────────────────────────────────────
+
+    /**
+     * 读文件 → 可绘制的位图（先走 createImageBitmap，老浏览器退回 <img>）。
+     * @param {File} file
+     * @returns {Promise<{ source: any, width: number, height: number, close: () => void }>}
+     */
+    async function decodeFile(file) {
+      if (typeof createImageBitmap === 'function') {
+        const bitmap = await createImageBitmap(file)
+        return { source: bitmap, width: bitmap.width, height: bitmap.height, close: () => bitmap.close?.() }
+      }
+      const url = URL.createObjectURL(file)
+      try {
+        const image = await new Promise((resolve, reject) => {
+          const node = new Image()
+          node.onload = () => resolve(node)
+          node.onerror = () => reject(new Error('这张图打不开'))
+          node.src = url
+        })
+        return { source: image, width: image.naturalWidth, height: image.naturalHeight, close: () => URL.revokeObjectURL(url) }
+      } catch (error) {
+        URL.revokeObjectURL(url)
+        throw error
+      }
+    }
+
+    /**
+     * 把位图缩到「长边 ≤ maxEdge」并编码成 data URL。
+     * @param {any} source
+     * @param {number} sourceWidth
+     * @param {number} sourceHeight
+     * @param {number} maxEdge
+     * @returns {string}
+     */
+    function renderDataUrl(source, sourceWidth, sourceHeight, maxEdge) {
+      const size = fitWithin(sourceWidth, sourceHeight, maxEdge)
+      const canvas = document.createElement('canvas')
+      canvas.width = size.width
+      canvas.height = size.height
+      const context = canvas.getContext('2d')
+      context.imageSmoothingQuality = 'high'
+      context.drawImage(source, 0, 0, size.width, size.height)
+      return canvas.toDataURL('image/webp', 0.9)
+    }
+
+    /**
+     * 取平均色（画到 24×24 的小画布上再算，避免几百万像素全读）。
+     * @param {any} source
+     * @param {number} width
+     * @param {number} height
+     * @returns {string}
+     */
+    function sampleDominantColor(source, width, height) {
+      const canvas = document.createElement('canvas')
+      canvas.width = 24
+      canvas.height = 24
+      const context = canvas.getContext('2d', { willReadFrequently: true })
+      context.drawImage(source, 0, 0, 24, 24)
+      const { data } = context.getImageData(0, 0, 24, 24)
+      return dominantColorFromRgba(data)
+    }
+
+    /**
+     * 文件 → 原图 data URL（原样，不重编码）。
+     * @param {File} file
+     * @returns {Promise<string>}
+     */
+    function fileToDataUrl(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result))
+        reader.onerror = () => reject(new Error(`读不了这个文件：${file.name}`))
+        reader.readAsDataURL(file)
+      })
+    }
+
+    /**
+     * 一个文件 → 一次入库需要的全部字段（含三档图与尺寸）。
+     * @param {File} file
+     * @param {string} slot
+     * @param {{ previewMaxEdge: number, thumbMaxEdge: number }} policy
+     */
+    async function prepareUploadPayload(file, slot, policy) {
+      if (file.size === 0) throw new Error(`${file.name} 是空文件（0 字节）`)
+      const limit = policy?.maxUploadBytes ?? FALLBACK_POLICY.maxUploadBytes
+      if (file.size > limit) throw new Error(`${file.name} 超过 ${Math.round(limit / (1024 * 1024))} MB，先压一下再导`)
+      const decoded = await decodeFile(file)
+      try {
+        const original = await fileToDataUrl(file)
+        const preview = renderDataUrl(decoded.source, decoded.width, decoded.height, policy.previewMaxEdge)
+        const thumb = renderDataUrl(decoded.source, decoded.width, decoded.height, policy.thumbMaxEdge)
+        const dominantColor = sampleDominantColor(decoded.source, decoded.width, decoded.height)
+        return buildUploadPayload({
+          fileName: file.name,
+          slot,
+          original,
+          preview,
+          thumb,
+          width: decoded.width,
+          height: decoded.height,
+          dominantColor,
+        })
+      } finally {
+        decoded.close()
+      }
+    }
+
+    // ─── 宿主接口调用 ─────────────────────────────────────────────────────
+
+    /**
+     * @param {string} url
+     * @param {RequestInit} [options]
+     * @returns {Promise<any>}
+     */
+    async function requestJson(url, options) {
+      const response = await fetch(url, options)
+      let payload = null
+      try {
+        payload = await response.json()
+      } catch {
+        payload = null
+      }
+      if (!response.ok) {
+        const message = payload?.message ?? `请求失败（HTTP ${response.status}）`
+        throw new Error(message)
+      }
+      return payload
+    }
+
+    const postJson = (url, body) =>
+      requestJson(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    const patchJson = (url, body) =>
+      requestJson(url, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    const deleteJson = (url) => requestJson(url, { method: 'DELETE' })
+
+    // ─── 样式 ─────────────────────────────────────────────────────────────
+
+    const colors = {
+      border: 'var(--dsw-alias-border-l1)',
+      layer: 'var(--dsw-alias-bg-layer-1)',
+      base: 'var(--dsw-alias-bg-base)',
+      primary: 'var(--dsw-alias-label-primary)',
+      secondary: 'var(--dsw-alias-label-secondary)',
+      accent: 'var(--dsw-alias-brand-primary, #3b6ea5)',
+    }
 
     const styles = {
       page: {
+        display: 'flex',
+        flexDirection: 'column',
         flex: '1 1 auto',
+        // 面板撑满（架构 §13.6）：宿主给的是窄边时，这里必须自己撑开。
+        width: '100%',
+        alignSelf: 'stretch',
         minWidth: 0,
         minHeight: 0,
-        overflow: 'auto',
-        padding: '24px 28px',
-        color: 'var(--dsw-alias-label-primary)',
-        background: 'var(--dsw-alias-bg-base)',
+        color: colors.primary,
+        background: colors.base,
       },
-      title: { margin: '0 0 6px', fontSize: '18px', fontWeight: 600 },
-      subtitle: { margin: '0 0 18px', fontSize: '13px', color: 'var(--dsw-alias-label-secondary)' },
-      list: { margin: 0, paddingLeft: '20px', fontSize: '13px', lineHeight: 1.9 },
-      note: {
-        marginTop: '18px',
-        padding: '12px 14px',
-        borderRadius: '10px',
-        border: '1px solid var(--dsw-alias-border-l1)',
-        background: 'var(--dsw-alias-bg-layer-1)',
+      header: {
+        display: 'flex',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        gap: '8px',
+        padding: '12px 16px',
+        borderBottom: `1px solid ${colors.border}`,
+      },
+      title: { margin: 0, fontSize: '15px', fontWeight: 600, marginRight: '4px' },
+      subtitle: { fontSize: '12px', color: colors.secondary },
+      button: {
+        border: `1px solid ${colors.border}`,
+        borderRadius: '8px',
+        background: colors.layer,
+        color: colors.primary,
         fontSize: '12px',
-        color: 'var(--dsw-alias-label-secondary)',
+        padding: '5px 10px',
+        cursor: 'pointer',
       },
+      buttonPrimary: {
+        border: `1px solid ${colors.accent}`,
+        borderRadius: '8px',
+        background: colors.accent,
+        color: '#fff',
+        fontSize: '12px',
+        padding: '5px 10px',
+        cursor: 'pointer',
+      },
+      buttonDanger: {
+        border: '1px solid #c0504d',
+        borderRadius: '8px',
+        background: 'transparent',
+        color: '#c0504d',
+        fontSize: '12px',
+        padding: '5px 10px',
+        cursor: 'pointer',
+      },
+      input: {
+        border: `1px solid ${colors.border}`,
+        borderRadius: '8px',
+        background: colors.layer,
+        color: colors.primary,
+        fontSize: '12px',
+        padding: '5px 8px',
+        minWidth: '120px',
+      },
+      filterBar: {
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '6px',
+        padding: '8px 16px',
+        borderBottom: `1px solid ${colors.border}`,
+      },
+      filterRow: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' },
+      chip: {
+        border: `1px solid ${colors.border}`,
+        borderRadius: '999px',
+        background: 'transparent',
+        color: colors.secondary,
+        fontSize: '11px',
+        padding: '2px 8px',
+        cursor: 'pointer',
+      },
+      chipOn: {
+        border: `1px solid ${colors.accent}`,
+        borderRadius: '999px',
+        background: colors.accent,
+        color: '#fff',
+        fontSize: '11px',
+        padding: '2px 8px',
+        cursor: 'pointer',
+      },
+      body: { flex: '1 1 auto', minHeight: 0, overflow: 'auto', padding: '12px 16px 96px' },
+      group: { marginBottom: '18px' },
+      groupHead: { display: 'flex', alignItems: 'baseline', gap: '8px', marginBottom: '6px' },
+      groupTitle: { fontSize: '13px', fontWeight: 600 },
+      groupCount: { fontSize: '11px', color: colors.secondary },
+      grid: { display: 'flex', flexWrap: 'wrap', gap: '10px' },
+      empty: {
+        border: `1px dashed ${colors.border}`,
+        borderRadius: '10px',
+        padding: '14px',
+        fontSize: '12px',
+        color: colors.secondary,
+      },
+      card: {
+        width: '150px',
+        border: `1px solid ${colors.border}`,
+        borderRadius: '10px',
+        background: colors.layer,
+        overflow: 'hidden',
+        cursor: 'pointer',
+      },
+      cardOn: {
+        width: '150px',
+        border: `2px solid ${colors.accent}`,
+        borderRadius: '10px',
+        background: colors.layer,
+        overflow: 'hidden',
+        cursor: 'pointer',
+      },
+      cardImage: { width: '100%', height: '140px', objectFit: 'cover', display: 'block', background: '#2a2a2e' },
+      cardBody: { padding: '6px 8px', display: 'flex', flexDirection: 'column', gap: '4px' },
+      cardName: { fontSize: '12px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
+      cardMeta: { fontSize: '10px', color: colors.secondary, display: 'flex', justifyContent: 'space-between', gap: '4px' },
+      tagPill: {
+        fontSize: '10px',
+        border: `1px solid ${colors.border}`,
+        borderRadius: '999px',
+        padding: '0 6px',
+        color: colors.secondary,
+      },
+      batchBar: {
+        position: 'sticky',
+        bottom: 0,
+        display: 'flex',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        gap: '8px',
+        padding: '10px 16px',
+        borderTop: `1px solid ${colors.border}`,
+        background: colors.layer,
+      },
+      banner: (kind) => ({
+        margin: '8px 16px',
+        padding: '8px 12px',
+        borderRadius: '8px',
+        fontSize: '12px',
+        border: `1px solid ${kind === 'error' ? '#c0504d' : colors.border}`,
+        color: kind === 'error' ? '#c0504d' : colors.secondary,
+        background: colors.layer,
+      }),
+      drawer: {
+        position: 'fixed',
+        top: 0,
+        right: 0,
+        bottom: 0,
+        width: '420px',
+        maxWidth: '92vw',
+        background: colors.base,
+        borderLeft: `1px solid ${colors.border}`,
+        boxShadow: '-8px 0 24px rgba(0,0,0,.18)',
+        display: 'flex',
+        flexDirection: 'column',
+        zIndex: 40,
+      },
+      drawerHead: {
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        padding: '12px 14px',
+        borderBottom: `1px solid ${colors.border}`,
+      },
+      drawerBody: { flex: '1 1 auto', overflow: 'auto', padding: '12px 14px' },
+      tagRow: {
+        display: 'flex',
+        alignItems: 'center',
+        gap: '6px',
+        padding: '4px 0',
+        borderBottom: `1px dashed ${colors.border}`,
+      },
+      rowName: { flex: '1 1 auto', fontSize: '12px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+      small: { fontSize: '11px', color: colors.secondary },
     }
 
-    /** 占位面板。 */
-    function OutfitStudioPanel() {
+    // ─── 组件 ─────────────────────────────────────────────────────────────
+
+    /**
+     * 一个可勾选的标签小片。
+     * @param {{ label: string, active: boolean, onClick: () => void, title?: string }} props
+     */
+    function Chip(props) {
+      return h(
+        'button',
+        {
+          type: 'button',
+          style: props.active ? styles.chipOn : styles.chip,
+          onClick: props.onClick,
+          title: props.title ?? props.label,
+        },
+        props.label,
+      )
+    }
+
+    /**
+     * 一张素材卡片。
+     * @param {any} props
+     */
+    function AssetCard(props) {
+      const { asset, tags, selected, onSelect, onOpen } = props
+      const tagNames = asset.tags
+        .map((id) => tags.find((tag) => tag.id === id)?.name)
+        .filter(Boolean)
+        .slice(0, 3)
       return h(
         'div',
-        { 'data-outfit-studio': 'placeholder', style: styles.page },
-        h('h1', { style: styles.title }, '穿搭图工作室 · 占位面板'),
-        h('p', { style: styles.subtitle }, '插件骨架已装上；面板内容按任务链逐张补齐。'),
-        h('ul', { style: styles.list }, LINES.map((line) => h('li', { key: line }, line))),
+        { style: selected ? styles.cardOn : styles.card, 'data-asset-id': asset.id },
+        h('img', {
+          style: styles.cardImage,
+          src: `${API.assetFile}?id=${encodeURIComponent(asset.id)}&which=thumb`,
+          alt: asset.fileName ?? asset.id,
+          loading: 'lazy',
+          onClick: () => onOpen(asset),
+        }),
         h(
           'div',
-          { style: styles.note },
-          'T1 范围：插件骨架 + 领域模型 + 本地存储 + 种子数据。页面、缩略图、真实 API 调用都不在这一轮。',
+          { style: styles.cardBody },
+          h(
+            'label',
+            { style: { display: 'flex', alignItems: 'center', gap: '4px', cursor: 'pointer' } },
+            h('input', { type: 'checkbox', checked: selected, onChange: () => onSelect(asset.id) }),
+            h('span', { style: styles.cardName, title: asset.fileName ?? asset.id }, asset.fileName ?? asset.id),
+          ),
+          h(
+            'div',
+            { style: styles.cardMeta },
+            h('span', null, `${asset.width ?? '?'}×${asset.height ?? '?'}`),
+            asset.archived === true ? h('span', { style: { color: '#c0504d' } }, '已归档') : null,
+          ),
+          h(
+            'div',
+            { style: { display: 'flex', flexWrap: 'wrap', gap: '3px' } },
+            tagNames.length === 0
+              ? h('span', { style: styles.small }, '未打标')
+              : tagNames.map((name) => h('span', { key: name, style: styles.tagPill }, name)),
+          ),
         ),
+      )
+    }
+
+    /**
+     * 分区：标题 + 计数 + 网格；空分区保留占位文案（不消失）。
+     * @param {any} props
+     */
+    function GroupSection(props) {
+      const { group, assets, tags, selectedIds, onSelect, onOpen, onDrop, onPickSlot } = props
+      const [over, setOver] = useState(false)
+      return h(
+        'section',
+        {
+          style: styles.group,
+          onDragOver: (event) => {
+            event.preventDefault()
+            setOver(true)
+          },
+          onDragLeave: () => setOver(false),
+          onDrop: (event) => {
+            event.preventDefault()
+            setOver(false)
+            onDrop(group, event.dataTransfer?.files ?? [])
+          },
+        },
+        h(
+          'div',
+          { style: styles.groupHead },
+          h('span', { style: styles.groupTitle }, group.label),
+          h('span', { style: styles.groupCount }, `${assets.length} 张`),
+          h(
+            'button',
+            { type: 'button', style: styles.chip, onClick: () => onPickSlot(group) },
+            '导入到这个分区',
+          ),
+        ),
+        assets.length === 0
+          ? h('div', { style: { ...styles.empty, borderColor: over ? colors.accent : colors.border } }, group.empty ?? '还没有素材')
+          : h(
+              'div',
+              { style: styles.grid },
+              assets.map((asset) =>
+                h(AssetCard, {
+                  key: asset.id,
+                  asset,
+                  tags,
+                  selected: selectedIds.has(asset.id),
+                  onSelect,
+                  onOpen,
+                }),
+              ),
+            ),
+      )
+    }
+
+    /**
+     * 素材编辑器（右侧抽屉）：改槽位、逐个维度打标、重建缩略图、删除。
+     * @param {any} props
+     */
+    function AssetEditor(props) {
+      const { asset, tags, dimensions, onClose, onSaved, notify } = props
+      const [slot, setSlot] = useState(asset.slot)
+      const [tagIds, setTagIds] = useState(() => new Set(asset.tags))
+      const [busy, setBusy] = useState(false)
+      const [newName, setNewName] = useState('')
+      const [newDimension, setNewDimension] = useState('color')
+
+      const tagsByDimension = useMemo(() => {
+        const map = new Map()
+        for (const tag of tags) {
+          if (!map.has(tag.dimension)) map.set(tag.dimension, [])
+          map.get(tag.dimension).push(tag)
+        }
+        return map
+      }, [tags])
+
+      const toggleTag = (id) => {
+        setTagIds((previous) => {
+          const next = new Set(previous)
+          if (next.has(id)) next.delete(id)
+          else next.add(id)
+          return next
+        })
+      }
+
+      const save = async () => {
+        setBusy(true)
+        try {
+          await patchJson(`${API.asset}?id=${encodeURIComponent(asset.id)}`, { slot, tags: [...tagIds] })
+          notify('已保存')
+          onSaved()
+        } catch (error) {
+          notify(error.message, 'error')
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const rebuild = async () => {
+        setBusy(true)
+        try {
+          const originalUrl = `${API.assetFile}?id=${encodeURIComponent(asset.id)}&which=original`
+          const response = await fetch(originalUrl)
+          const blob = await response.blob()
+          const policy = props.policy ?? FALLBACK_POLICY
+          const decoded = await decodeFile(new File([blob], asset.fileName ?? 'original.png', { type: blob.type }))
+          try {
+            const preview = renderDataUrl(decoded.source, decoded.width, decoded.height, policy.previewMaxEdge)
+            const thumb = renderDataUrl(decoded.source, decoded.width, decoded.height, policy.thumbMaxEdge)
+            await patchJson(`${API.asset}?id=${encodeURIComponent(asset.id)}`, { preview, thumb })
+          } finally {
+            decoded.close()
+          }
+          notify('缩略图已重建（原图没动）')
+          onSaved()
+        } catch (error) {
+          notify(`重建失败：${error.message}`, 'error')
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const addTag = async () => {
+        if (newName.trim() === '') return
+        setBusy(true)
+        try {
+          const created = await postJson(API.tags, { name: newName.trim(), dimension: newDimension })
+          setNewName('')
+          setTagIds((previous) => new Set(previous).add(created.tag.id))
+          props.onTagsChanged()
+        } catch (error) {
+          notify(error.message, 'error')
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      return h(
+        'div',
+        { style: styles.drawer, role: 'dialog', 'aria-label': '素材详情' },
+        h(
+          'div',
+          { style: styles.drawerHead },
+          h('strong', { style: { fontSize: '13px' } }, asset.fileName ?? asset.id),
+          h('button', { type: 'button', style: styles.button, onClick: onClose }, '关闭'),
+        ),
+        h(
+          'div',
+          { style: styles.drawerBody },
+          h('img', {
+            src: `${API.assetFile}?id=${encodeURIComponent(asset.id)}&which=preview`,
+            alt: asset.fileName ?? asset.id,
+            style: { width: '100%', borderRadius: '10px', border: `1px solid ${colors.border}` },
+          }),
+          h('p', { style: styles.small }, `原图 ${asset.width ?? '?'}×${asset.height ?? '?'} · 导入 ${String(asset.createdAt).slice(0, 19).replace('T', ' ')}`),
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', gap: '8px', margin: '10px 0' } },
+            h('span', { style: styles.small }, '槽位'),
+            h(
+              'select',
+              { style: styles.input, value: slot, onChange: (event) => setSlot(event.target.value) },
+              (props.slotOptions ?? []).map((option) => h('option', { key: option.value, value: option.value }, option.label)),
+            ),
+          ),
+          h('div', { style: { ...styles.small, margin: '12px 0 4px' } }, '标签（勾选即打上）'),
+          DIMENSION_ORDER.filter((dimension) => tagsByDimension.has(dimension)).map((dimension) =>
+            h(
+              'div',
+              { key: dimension, style: { marginBottom: '8px' } },
+              h('div', { style: { ...styles.small, marginBottom: '2px' } }, DIMENSION_LABELS[dimension] ?? dimension),
+              h(
+                'div',
+                { style: { display: 'flex', flexWrap: 'wrap', gap: '4px' } },
+                tagsByDimension.get(dimension).map((tag) =>
+                  h(Chip, {
+                    key: tag.id,
+                    label: `${tag.name}${tag.count > 0 ? ` (${tag.count})` : ''}`,
+                    active: tagIds.has(tag.id),
+                    onClick: () => toggleTag(tag.id),
+                  }),
+                ),
+              ),
+            ),
+          ),
+          h(
+            'div',
+            { style: { display: 'flex', gap: '6px', alignItems: 'center', marginTop: '10px' } },
+            h('input', {
+              style: { ...styles.input, flex: '1 1 auto', minWidth: '90px' },
+              placeholder: '新标签，如 牛仔 / 秋季',
+              value: newName,
+              onChange: (event) => setNewName(event.target.value),
+              onKeyDown: (event) => {
+                if (event.key === 'Enter') addTag()
+              },
+            }),
+            h(
+              'select',
+              { style: styles.input, value: newDimension, onChange: (event) => setNewDimension(event.target.value) },
+              (dimensions ?? DIMENSION_ORDER).map((dimension) =>
+                h('option', { key: dimension, value: dimension }, DIMENSION_LABELS[dimension] ?? dimension),
+              ),
+            ),
+            h('button', { type: 'button', style: styles.button, disabled: busy, onClick: addTag }, '添加'),
+          ),
+          h(
+            'div',
+            { style: { display: 'flex', gap: '8px', marginTop: '16px', flexWrap: 'wrap' } },
+            h('button', { type: 'button', style: styles.buttonPrimary, disabled: busy, onClick: save }, '保存'),
+            h('button', { type: 'button', style: styles.button, disabled: busy, onClick: rebuild }, '重建缩略图'),
+            h(
+              'button',
+              {
+                type: 'button',
+                style: styles.buttonDanger,
+                disabled: busy,
+                onClick: () => props.onDelete([asset.id]),
+              },
+              '删除这张',
+            ),
+          ),
+        ),
+      )
+    }
+
+    /**
+     * 标签管理抽屉：改名 / 合并 / 删除，带使用数。
+     * @param {any} props
+     */
+    function TagManager(props) {
+      const { tags, onClose, onChanged, notify } = props
+      const [editing, setEditing] = useState(/** @type {string|null} */ (null))
+      const [draft, setDraft] = useState('')
+      const [mergeFrom, setMergeFrom] = useState(/** @type {string|null} */ (null))
+
+      const groups = useMemo(() => {
+        const map = new Map()
+        for (const tag of tags) {
+          if (!map.has(tag.dimension)) map.set(tag.dimension, [])
+          map.get(tag.dimension).push(tag)
+        }
+        return [...map.entries()].sort(
+          (a, b) => DIMENSION_ORDER.indexOf(a[0]) - DIMENSION_ORDER.indexOf(b[0]),
+        )
+      }, [tags])
+
+      const rename = async (id) => {
+        try {
+          await patchJson(`${API.tag}?id=${encodeURIComponent(id)}`, { name: draft })
+          setEditing(null)
+          notify('已改名，图片上的标签同步更新')
+          onChanged()
+        } catch (error) {
+          notify(error.message, 'error')
+        }
+      }
+
+      const merge = async (fromId, intoId) => {
+        if (fromId === intoId) return
+        try {
+          const result = await postJson(API.tagMerge, { from: [fromId], into: intoId })
+          setMergeFrom(null)
+          notify(`已合并，影响 ${result.movedAssets} 张图`)
+          onChanged()
+        } catch (error) {
+          notify(error.message, 'error')
+        }
+      }
+
+      const remove = async (tag) => {
+        if (!window.confirm(`删除标签「${tag.name}」？${tag.count} 张图会同时去掉这个标签。`)) return
+        try {
+          await deleteJson(`${API.tag}?id=${encodeURIComponent(tag.id)}`)
+          notify('已删除')
+          onChanged()
+        } catch (error) {
+          notify(error.message, 'error')
+        }
+      }
+
+      return h(
+        'div',
+        { style: styles.drawer, role: 'dialog', 'aria-label': '标签管理' },
+        h(
+          'div',
+          { style: styles.drawerHead },
+          h('strong', { style: { fontSize: '13px' } }, `标签管理（${tags.length}）`),
+          h('button', { type: 'button', style: styles.button, onClick: onClose }, '关闭'),
+        ),
+        h(
+          'div',
+          { style: styles.drawerBody },
+          groups.map(([dimension, list]) =>
+            h(
+              'div',
+              { key: dimension, style: { marginBottom: '14px' } },
+              h('div', { style: { ...styles.small, fontWeight: 600, marginBottom: '4px' } }, DIMENSION_LABELS[dimension] ?? dimension),
+              list.map((tag) =>
+                h(
+                  'div',
+                  { key: tag.id, style: styles.tagRow },
+                  editing === tag.id
+                    ? h('input', {
+                        style: { ...styles.input, flex: '1 1 auto' },
+                        value: draft,
+                        autoFocus: true,
+                        onChange: (event) => setDraft(event.target.value),
+                        onKeyDown: (event) => {
+                          if (event.key === 'Enter') rename(tag.id)
+                          if (event.key === 'Escape') setEditing(null)
+                        },
+                      })
+                    : h('span', { style: styles.rowName, title: tag.name }, tag.name),
+                  h('span', { style: styles.small }, `${tag.count} 张`),
+                  editing === tag.id
+                    ? h('button', { type: 'button', style: styles.button, onClick: () => rename(tag.id) }, '保存')
+                    : h(
+                        'button',
+                        {
+                          type: 'button',
+                          style: styles.chip,
+                          onClick: () => {
+                            setEditing(tag.id)
+                            setDraft(tag.name)
+                          },
+                        },
+                        '改名',
+                      ),
+                  h(
+                    'select',
+                    {
+                      style: { ...styles.input, minWidth: '72px' },
+                      value: mergeFrom === tag.id ? '' : '',
+                      onChange: (event) => {
+                        if (event.target.value !== '') merge(tag.id, event.target.value)
+                      },
+                      title: '合并到…',
+                    },
+                    h('option', { value: '' }, '合并到…'),
+                    tags
+                      .filter((target) => target.id !== tag.id)
+                      .map((target) => h('option', { key: target.id, value: target.id }, `${target.name}（${target.count}）`)),
+                  ),
+                  h('button', { type: 'button', style: styles.buttonDanger, onClick: () => remove(tag) }, '删除'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      )
+    }
+
+    /**
+     * 图库主面板。
+     */
+    function GalleryPanel() {
+      const [snapshot, setSnapshot] = useState(/** @type {any} */ (null))
+      const [filters, setFilters] = useState(() => {
+        try {
+          const raw = window.localStorage.getItem(FILTER_KEY)
+          if (raw === null) return { slots: [], tags: [], q: '', includeArchived: false }
+          const parsed = JSON.parse(raw)
+          return {
+            slots: Array.isArray(parsed.slots) ? parsed.slots : [],
+            tags: Array.isArray(parsed.tags) ? parsed.tags : [],
+            q: typeof parsed.q === 'string' ? parsed.q : '',
+            includeArchived: parsed.includeArchived === true,
+          }
+        } catch {
+          return { slots: [], tags: [], q: '', includeArchived: false }
+        }
+      })
+      const [selected, setSelected] = useState(() => new Set())
+      const [editorId, setEditorId] = useState(/** @type {string|null} */ (null))
+      const [managerOpen, setManagerOpen] = useState(false)
+      const [notice, setNotice] = useState(/** @type {{kind: string, text: string}|null} */ (null))
+      const [busyText, setBusyText] = useState('')
+
+      const notify = useCallback((text, kind = 'info') => {
+        setNotice({ kind, text })
+      }, [])
+
+      const policy = snapshot?.policy ?? FALLBACK_POLICY
+      const tags = snapshot?.tags ?? []
+      const assets = snapshot?.assets ?? []
+      const groups = snapshot?.groups ?? []
+
+      const reload = useCallback(async () => {
+        try {
+          const data = await requestJson(`${API.gallery}${toQuery(filters)}`)
+          setSnapshot(data)
+        } catch (error) {
+          notify(error.message, 'error')
+        }
+      }, [filters, notify])
+
+      useEffect(() => {
+        reload()
+      }, [reload])
+
+      useEffect(() => {
+        try {
+          window.localStorage.setItem(FILTER_KEY, JSON.stringify(filters))
+        } catch {
+          // 隐私模式下写不了 localStorage，不影响本次使用
+        }
+      }, [filters])
+
+      const tagsById = useMemo(() => new Map(tags.map((tag) => [tag.id, tag])), [tags])
+      const editorAsset = editorId === null ? null : assets.find((asset) => asset.id === editorId) ?? null
+
+      const slotOptions = useMemo(
+        () => groups.flatMap((group) => group.slots.map((slot) => ({ value: slot, label: `${group.label} / ${slot}` }))),
+        [groups],
+      )
+
+      const groupOfSlot = useCallback(
+        (slot) => groups.find((group) => group.slots.includes(slot)) ?? groups[0],
+        [groups],
+      )
+
+      const toggleSelection = (id) => {
+        setSelected((previous) => {
+          const next = new Set(previous)
+          if (next.has(id)) next.delete(id)
+          else next.add(id)
+          return next
+        })
+      }
+
+      const uploadFiles = useCallback(
+        async (files, targetSlot) => {
+          const list = [...files].filter((file) => file.size >= 0)
+          if (list.length === 0) return
+          setBusyText(`准备导入 ${list.length} 张…`)
+          let done = 0
+          for (const file of list) {
+            setBusyText(`导入中 ${done + 1}/${list.length}：${file.name}`)
+            try {
+              const payload = await prepareUploadPayload(file, targetSlot, policy)
+              await postJson(API.assets, payload)
+              done += 1
+            } catch (error) {
+              notify(`${file.name}：${error.message}`, 'error')
+            }
+          }
+          setBusyText('')
+          if (done > 0) notify(`已导入 ${done} 张`)
+          await reload()
+        },
+        [policy, reload, notify],
+      )
+
+      const pickSlotForImport = (group) => {
+        const input = document.createElement('input')
+        input.type = 'file'
+        input.accept = 'image/*'
+        input.multiple = true
+        input.onchange = () => uploadFiles(input.files ?? [], group.slots[0])
+        input.click()
+      }
+
+      const pickAnyImport = () => {
+        // 顶栏按钮不知道你要导进哪个分区：当前只筛了一个槽位就按它进，否则默认「上装」并说一句。
+        const onlySlot = filters.slots.length === 1 ? filters.slots[0] : null
+        const slot = onlySlot ?? groups[0]?.slots[0] ?? 'product.top'
+        if (onlySlot === null) notify(`按「${slot}」导入；导入后可在底栏批量移动槽位，或直接把图拖到目标分区`)
+        const input = document.createElement('input')
+        input.type = 'file'
+        input.accept = 'image/*'
+        input.multiple = true
+        input.onchange = () => uploadFiles(input.files ?? [], slot)
+        input.click()
+      }
+
+      const deleteAssets = async (ids) => {
+        if (ids.length === 0) return
+        const label = ids.length === 1 ? '这张图' : `这 ${ids.length} 张图`
+        if (!window.confirm(`删除${label}？被历史生成记录用过的会变成「已归档」（历史仍能打开），其余的连文件一起删。`)) return
+        try {
+          const result = await postJson(API.batch, { ids, op: 'delete' })
+          const parts = []
+          if (result.archived.length > 0) parts.push(`${result.archived.length} 张已归档`)
+          if (result.purged.length > 0) parts.push(`${result.purged.length} 张已删除`)
+          notify(parts.join('，') || '已处理')
+          setSelected(new Set())
+          setEditorId(null)
+          await reload()
+        } catch (error) {
+          notify(error.message, 'error')
+        }
+      }
+
+      const moveSelected = async (slot) => {
+        if (selected.size === 0 || slot === '') return
+        try {
+          await postJson(API.batch, { ids: [...selected], op: 'slot', slot })
+          notify(`已移动 ${selected.size} 张到 ${slot}`)
+          setSelected(new Set())
+          await reload()
+        } catch (error) {
+          notify(error.message, 'error')
+        }
+      }
+
+      const batchTag = async (tagId, mode) => {
+        if (selected.size === 0 || tagId === '') return
+        try {
+          const body = { ids: [...selected], op: 'tags' }
+          if (mode === 'remove') body.removeTagIds = [tagId]
+          else body.addTagIds = [tagId]
+          await postJson(API.batch, body)
+          notify(mode === 'remove' ? '已批量去掉标签' : '已批量打标')
+          setSelected(new Set())
+          await reload()
+        } catch (error) {
+          notify(error.message, 'error')
+        }
+      }
+
+      const toggleFilterTag = (id) => {
+        setFilters((previous) => ({
+          ...previous,
+          tags: previous.tags.includes(id) ? previous.tags.filter((tag) => tag !== id) : [...previous.tags, id],
+        }))
+      }
+
+      const assetsByGroup = useMemo(() => {
+        const map = new Map()
+        for (const asset of assets) {
+          const group = groupOfSlot(asset.slot)
+          const key = group?.id ?? 'other'
+          if (!map.has(key)) map.set(key, [])
+          map.get(key).push(asset)
+        }
+        return map
+      }, [assets, groupOfSlot])
+
+      const filterTagsByDimension = useMemo(() => {
+        const map = new Map()
+        for (const tag of tags) {
+          if (!map.has(tag.dimension)) map.set(tag.dimension, [])
+          map.get(tag.dimension).push(tag)
+        }
+        return map
+      }, [tags])
+
+      return h(
+        'div',
+        { style: styles.page, 'data-outfit-studio': 'gallery' },
+        h(
+          'div',
+          { style: styles.header },
+          h('h1', { style: styles.title }, '穿搭图库'),
+          h(
+            'span',
+            { style: styles.subtitle },
+            `${assets.length} 张 · ${tags.length} 个标签${filters.includeArchived ? ' · 含已归档' : ''}`,
+          ),
+          h('span', { style: { flex: '1 1 auto' } }),
+          h('button', { type: 'button', style: styles.buttonPrimary, onClick: pickAnyImport }, '导入图片'),
+          h(
+            'button',
+            { type: 'button', style: styles.button, onClick: () => setManagerOpen(true) },
+            '标签管理',
+          ),
+          h(
+            'label',
+            { style: { ...styles.small, display: 'flex', alignItems: 'center', gap: '4px' } },
+            h('input', {
+              type: 'checkbox',
+              checked: filters.includeArchived,
+              onChange: (event) => setFilters((previous) => ({ ...previous, includeArchived: event.target.checked })),
+            }),
+            '显示已归档',
+          ),
+          h('input', {
+            style: styles.input,
+            placeholder: '搜文件名…',
+            value: filters.q,
+            onChange: (event) => setFilters((previous) => ({ ...previous, q: event.target.value })),
+          }),
+        ),
+        notice === null
+          ? null
+          : h(
+              'div',
+              { style: styles.banner(notice.kind) },
+              notice.text,
+              h(
+                'button',
+                { type: 'button', style: { ...styles.chip, marginLeft: '8px' }, onClick: () => setNotice(null) },
+                '知道了',
+              ),
+            ),
+        busyText === '' ? null : h('div', { style: styles.banner('info') }, busyText),
+        h(
+          'div',
+          { style: styles.filterBar },
+          h(
+            'div',
+            { style: styles.filterRow },
+            h('span', { style: styles.small }, '标签筛选'),
+            tags.length === 0 ? h('span', { style: styles.small }, '还没有标签：导入图片后在卡片里打标') : null,
+            h(
+              'button',
+              {
+                type: 'button',
+                style: styles.chip,
+                onClick: () => setFilters({ slots: [], tags: [], q: '', includeArchived: filters.includeArchived }),
+                hidden: filters.tags.length === 0 && filters.slots.length === 0 && filters.q === '',
+              },
+              '清空筛选',
+            ),
+          ),
+          DIMENSION_ORDER.filter((dimension) => filterTagsByDimension.has(dimension)).map((dimension) =>
+            h(
+              'div',
+              { key: dimension, style: styles.filterRow },
+              h('span', { style: styles.small }, DIMENSION_LABELS[dimension] ?? dimension),
+              filterTagsByDimension.get(dimension).map((tag) =>
+                h(Chip, {
+                  key: tag.id,
+                  label: `${tag.name}${tag.count > 0 ? ` (${tag.count})` : ''}`,
+                  active: filters.tags.includes(tag.id),
+                  onClick: () => toggleFilterTag(tag.id),
+                }),
+              ),
+            ),
+          ),
+          h(
+            'div',
+            { style: styles.filterRow },
+            h('span', { style: styles.small }, '槽位'),
+            groups.map((group) =>
+              h(Chip, {
+                key: group.id,
+                label: group.label,
+                active: filters.slots.some((slot) => group.slots.includes(slot)),
+                onClick: () =>
+                  setFilters((previous) => {
+                    const groupSlots = group.slots
+                    const active = previous.slots.some((slot) => groupSlots.includes(slot))
+                    return {
+                      ...previous,
+                      slots: active ? previous.slots.filter((slot) => !groupSlots.includes(slot)) : [...previous.slots, ...groupSlots],
+                    }
+                  }),
+              }),
+            ),
+          ),
+        ),
+        h(
+          'div',
+          { style: styles.body, onDragOver: (event) => event.preventDefault(), onDrop: (event) => {
+            event.preventDefault()
+            // 落在页面空白处时不确定去哪一区，就提示一句（不猜、不错放）。
+            notify('请把图拖到具体分区上（每个分区都能接），或点「导入图片」')
+          } },
+          snapshot === null
+            ? h('div', { style: styles.empty }, '正在读取图库…')
+            : groups.map((group) =>
+                h(GroupSection, {
+                  key: group.id,
+                  group,
+                  assets: assetsByGroup.get(group.id) ?? [],
+                  tags,
+                  selectedIds: selected,
+                  onSelect: toggleSelection,
+                  onOpen: (asset) => setEditorId(asset.id),
+                  onDrop: (targetGroup, files) => uploadFiles(files, targetGroup.slots[0]),
+                  onPickSlot: pickSlotForImport,
+                }),
+              ),
+        ),
+        selected.size === 0
+          ? null
+          : h(
+              'div',
+              { style: styles.batchBar },
+              h('span', { style: styles.small }, `已选 ${selected.size} 张`),
+              h(
+                'select',
+                {
+                  style: styles.input,
+                  defaultValue: '',
+                  onChange: (event) => {
+                    moveSelected(event.target.value)
+                    event.target.value = ''
+                  },
+                },
+                h('option', { value: '' }, '移动槽位…'),
+                slotOptions.map((option) => h('option', { key: option.value, value: option.value }, option.label)),
+              ),
+              h(
+                'select',
+                {
+                  style: styles.input,
+                  defaultValue: '',
+                  onChange: (event) => {
+                    batchTag(event.target.value, 'add')
+                    event.target.value = ''
+                  },
+                },
+                h('option', { value: '' }, '批量打标…'),
+                tags.map((tag) => h('option', { key: tag.id, value: tag.id }, `${DIMENSION_LABELS[tag.dimension] ?? tag.dimension} / ${tag.name}`)),
+              ),
+              h(
+                'select',
+                {
+                  style: styles.input,
+                  defaultValue: '',
+                  onChange: (event) => {
+                    batchTag(event.target.value, 'remove')
+                    event.target.value = ''
+                  },
+                },
+                h('option', { value: '' }, '批量去标签…'),
+                tags.map((tag) => h('option', { key: tag.id, value: tag.id }, `${DIMENSION_LABELS[tag.dimension] ?? tag.dimension} / ${tag.name}`)),
+              ),
+              h('button', { type: 'button', style: styles.buttonDanger, onClick: () => deleteAssets([...selected]) }, '删除'),
+              h('button', { type: 'button', style: styles.button, onClick: () => setSelected(new Set()) }, '取消选择'),
+            ),
+        editorAsset === null
+          ? null
+          : h(AssetEditor, {
+              asset: editorAsset,
+              tags,
+              policy,
+              dimensions: DIMENSION_ORDER,
+              slotOptions,
+              notify,
+              onClose: () => setEditorId(null),
+              onSaved: reload,
+              onTagsChanged: reload,
+              onDelete: deleteAssets,
+            }),
+        managerOpen
+          ? h(TagManager, {
+              tags,
+              notify,
+              onClose: () => setManagerOpen(false),
+              onChanged: reload,
+            })
+          : null,
       )
     }
 
     return {
       inject: ['slots'],
+      PANEL_KEY,
       apply(ctx) {
         ctx.effect(
-          () => ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_KEY }, OutfitStudioPanel)),
-          'outfit-studio: placeholder panel',
+          () => ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_KEY }, GalleryPanel)),
+          'outfit-studio: gallery panel',
         )
       },
+      // Node 侧单测引用同一份实现；浏览器里也用这些函数。
+      __internals: { fitWithin, toQuery, dominantColorFromRgba, buildUploadPayload, DIMENSION_ORDER, API, FALLBACK_POLICY },
     }
   },
 })

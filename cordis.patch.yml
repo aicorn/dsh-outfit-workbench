@@ -1,5 +1,59 @@
-# 穿搭图工作室：宿主半（数据接口）+ 客户端占位面板。
-# 客户端面板在 src/web/client.js 里注册，key 为 outfit.studio（T7 升级成 workbench.scene-home.<preset>）。
+# 穿搭图工作室 —— 一个「场景插件」bundle。
+#
+# 场景 = 宿主一个 Agent 预设（侧栏 / 场景列表里的一个入口）+ 一个场景首页面板。
+# 契约见 docs/ARCHITECTURE.md §13.2 / §13.6（来自本机同类场景的实测踩坑）：
+#   - config.id 发布后不要改（outfit），它同时是面板 key 的后缀；
+#   - description 必须以 `[scene]` 开头；再带 `[home]` 表示「点进来落到自己的首页面板」，
+#     此时 client 半注册的面板 key 必须是 `workbench.scene-home.<config.id>`；
+#   - order 决定侧栏顺序：900 = Vibe Coding，910 = 网文写作台，本场景排 920。
+#
+# T2 只补「入口 + 图库首页」这一最小集；人格细化 / 工具 / 进度回写 / 结果回挂留给 T7。
+- insert:
+    - id: preset-outfit
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: outfit
+        name: 穿搭图工作室
+        description: '[scene] [home] 商品图 + 模特脸 + 姿势 + 环境 → 分段出图；素材在图库里分类打标，每次出图都能回看。'
+        order: 920
+        plugins:
+          # 场景人格：T2 只需要一句话说清边界，等 T7 再补工作台对接与工具清单。
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |-
+                你是「穿搭图工作室」的搭档。用户要的是：把商品图、模特脸、姿势、环境整理成能用的素材，最后出一套穿搭效果图。
+
+                当前阶段（T2）：素材图库与标签是主战场。标签就是出图时服装描述的唯一来源——颜色 / 材质 / 版型没打标，模型只能靠像素猜。所以先帮用户把素材导进来、归到对的槽位、把标签打准，再谈出图。
+
+                边界：素材与生成记录都在本机 `~/.dsh/outfit-studio/data`，不外传；不替用户删素材（删除要用户自己确认）；不把没跑通的出图说成成功。
+
+          # 会话要能把结论落成文件（素材清单、出图计划），写权限受场景工作区约束。
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              read: true
+              write: true
+              edit: true
+              applyPatch: false
+          # ⚠️ 这个插件的 config 必须给：缺了 `sampleOverCapGlobResults` 会让整份预设激活失败
+          # （workbench 里显示「预设不可用 / 预设激活失败」）。写法对齐网文写作台那份。
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          # 技能挂载位（T5 会往 skills/ 里放 outfit-designer）；现在只有 README。
+          - id: skills
+            name: '@deepseek-ai/dsh-skill-filesystem'
+            config:
+              includeDefaultRoots: false
+              bundledSkillDir: !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('dsh-outfit-studio/package.json')), 'skills')
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
+
+# 本包自己的 host 半：注册 /api/outfit/* 数据接口，并让 client 半（dsh.client）被加载。
+# client-modules 只扫描 Host Loader 的包级条目，所以这一条必须存在。
 - insert:
     - id: outfit-studio
       name: dsh-outfit-studio
+      config: {}

@@ -6,7 +6,8 @@
 
 ## 现在有什么
 
-- 插件骨架（T1）：`package.json` + `cordis.patch.yml` + `src/`（`domain` / `store` / `providers` / `pipeline` / `tools` / `web`）+ `prompts/` + `skills/`，能装进 DSH profile，面板先显示占位文案。
+- 插件骨架（T1）：`package.json` + `cordis.patch.yml` + `src/`（`domain` / `store` / `providers` / `pipeline` / `tools` / `web`）+ `prompts/` + `skills/`。
+- 素材图库 + 标签管理（T2）：拖拽 / 多选导入 → 8 个分区归位、三档文件（原图 / preview≤1024 / thumb=256，可重建）、受控维度 + 自由标签（单个与批量）、标签组合 + 槽位 + 文件名筛选、标签改名 / 合并 / 删除（级联、显示使用数）、批量移动槽位 / 打标 / 删除（二次确认）；被历史生成记录引用的素材删除走**归档**（`archived=true`），历史仍能打开原图。
 - 领域模型与本地存储（T1）：槽位、素材、标签、配方、生成记录（`Run` / `StageRun` / `Attempt`），`data/index.json` + `data/assets/<id>/`，原子写 + 单写队列。
 - [架构](docs/ARCHITECTURE.md)：四类素材怎么建模、为什么必须分段出图、第三方 API 怎么适配、agent 与 skill 各自负责什么、「任务（Run）」怎么记录每一次执行。
 - [流水线细节](docs/PIPELINE.md)：每段的提示词模板、缓存键与失效条件、重试与预算、QA 判分、10 组验收样例、排错手册。
@@ -16,12 +17,33 @@
 
 ```sh
 pnpm install          # 零运行时依赖；首次需要（pnpm 会自动补）
-pnpm test             # 领域 / 存储 / 种子 / 插件加载 四组测试
+pnpm test             # 领域 / 存储 / 种子 / 插件加载 / 图库 / 图库路由 / 客户端算法 七组测试
 node scripts/seed.mjs            # 灌种子：12 条占位素材 + 2 个假生成记录（一成一败）
 node scripts/seed.mjs --clean    # 清数据：删掉 data/index.json 与 data/assets/
 ```
 
-数据目录 `data/` 不入库（见 `.gitignore`）。种子图是 1×1 占位 PNG，**不能拿去调真实 API**。
+数据目录：**插件运行时默认写 `~/.dsh/outfit-studio/data`**（`OUTFIT_DATA_DIR` 可覆盖）。不要用包内目录——插件装进 profile 后位于 `node_modules/dsh-outfit-studio/`，升级会把整目录换掉，素材会跟着丢。仓库里的 `data/` 只给开发 / 测试用；种子图是 1×1 占位 PNG，**不能拿去调真实 API**。
+
+```sh
+# 想给「已装进 profile 的插件」灌种子 / 清空：
+node scripts/seed.mjs --data "$HOME/.dsh/outfit-studio/data"
+node scripts/seed.mjs --clean --data "$HOME/.dsh/outfit-studio/data"
+```
+
+### 图库接口（本机回环，全部只在 127.0.0.1）
+
+| 方法 | 路径 | 干什么 |
+|---|---|---|
+| GET | `/api/outfit/gallery` | 图库快照：素材 + 标签 + 8 个分区 + 图片策略（支持 `slot` / `tag` / `q` / `includeArchived`） |
+| GET·POST | `/api/outfit/assets` | 按条件列素材 / 导入一张（`original` + `preview` + `thumb` 的 data URL） |
+| GET·PATCH·DELETE | `/api/outfit/asset?id=` | 单条素材：查（含被哪些历史记录引用）/ 改槽位·标签·归档·重建缩略图 / 删（有引用 → 归档，无引用 → 连文件删） |
+| GET | `/api/outfit/asset-file?id=&which=` | 读三档文件之一（`original` / `preview` / `thumb`） |
+| POST | `/api/outfit/assets/batch` | 批量：`slot` / `tags` / `archive` / `restore` / `delete` |
+| GET·POST | `/api/outfit/tags` | 标签列表（带使用数）/ 新建（同维度同名自动复用） |
+| GET·PATCH·DELETE | `/api/outfit/tag?id=` | 单个标签：查 / 改名·改色 / 删除（级联清引用） |
+| POST | `/api/outfit/tag-merge` | 合并：`{ from: [id...], into: id }`，使用数相加 |
+
+图像缩放不在宿主做（零依赖）：面板用浏览器 canvas 生成 preview / thumb，宿主只按**文件头**判断是不是图、读宽高、原子落盘——非图片 / 0 字节 / 超 24 MB 一律 400 且一个字节都不写。
 
 ### 装进 DSH profile
 
@@ -38,7 +60,11 @@ pnpm add file:<上一步的 .tgz 绝对路径>
 # 然后把 dsh-outfit-studio 加进 profile package.json 的 dsh.profile.bundles，重启 DSH
 ```
 
-装好后侧边栏面板出现「穿搭图工作室 · 占位面板」；健康检查 `GET /api/outfit/health` 返回 `{ ok: true }`。
+装好后侧栏「场景」里出现「穿搭图工作室」（`cordis.patch.yml` 里的预设 `outfit`，`[scene] [home]`），点进去落到图库首页；健康检查 `GET /api/outfit/health` 返回 `{ ok: true, version }`。
+
+> 契约（架构 §13.6）：预设 `config.id` 必须等于面板 key 的后缀 `workbench.scene-home.<id>`。改了一处没改另一处 = 点场景落回普通聊天窗口，白屏都没提示；`test/plugin.test.js` 有一条测试锁住这三处一致。
+
+数据落在 `~/.dsh/outfit-studio/data`（`OUTFIT_DATA_DIR` 可覆盖），不在包内 —— 升级重装不会动它。
 
 ## 一句话说清这个能力
 

@@ -10,7 +10,8 @@ import { mkdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { OutfitError, assertOutfit } from '../domain/errors.js'
 import { createAsset, updateAssetRecord } from '../domain/asset.js'
-import { createTag, countTagUsage } from '../domain/tag.js'
+import { createTag, countTagUsage, hasSameNameTag, normalizeTagName } from '../domain/tag.js'
+import { slotsOfGroup } from '../domain/slots.js'
 import { createRecipe } from '../domain/recipe.js'
 import { createRun, createStageRun, transitionRun, transitionStageRun } from '../domain/run.js'
 import { writeBinaryAtomic, writeJsonAtomic } from './atomic.js'
@@ -181,14 +182,34 @@ export class OutfitStore {
   }
 
   /**
-   * 列素材：可按槽位 / 标签筛，默认隐藏软删除的。
-   * @param {{ slot?: string, tag?: string, includeArchived?: boolean }} [filter]
+   * 列素材：可按槽位 / 分区 / 标签组合 / 文件名筛，默认隐藏软删除的。
+   * @param {{
+   *   slot?: string,
+   *   slots?: string[],
+   *   group?: string,
+   *   tag?: string,
+   *   tags?: string[],
+   *   q?: string,
+   *   includeArchived?: boolean,
+   * }} [filter]
    * @returns {any[]}
    */
   listAssets(filter = {}) {
+    const slots = new Set(filter.slots ?? (filter.slot === undefined ? [] : [filter.slot]))
+    if (filter.group !== undefined) {
+      for (const slot of slotsOfGroup(filter.group)) slots.add(slot)
+    }
+    const requiredTags = filter.tags ?? (filter.tag === undefined ? [] : [filter.tag])
+    const keyword = typeof filter.q === 'string' ? filter.q.trim().toLowerCase() : ''
+
     return Object.values(this.index.assets)
-      .filter((asset) => (filter.slot === undefined ? true : asset.slot === filter.slot))
-      .filter((asset) => (filter.tag === undefined ? true : asset.tags.includes(filter.tag)))
+      .filter((asset) => (slots.size === 0 ? true : slots.has(asset.slot)))
+      .filter((asset) => requiredTags.every((tagId) => asset.tags.includes(tagId)))
+      .filter((asset) => {
+        if (keyword === '') return true
+        const name = typeof asset.fileName === 'string' ? asset.fileName.toLowerCase() : ''
+        return name.includes(keyword) || asset.id.toLowerCase().includes(keyword)
+      })
       .filter((asset) => (filter.includeArchived === true ? true : asset.archived !== true))
       .sort((a, b) => (a.createdAt === b.createdAt ? a.id.localeCompare(b.id) : a.createdAt.localeCompare(b.createdAt)))
       .map((asset) => ({ ...asset }))
@@ -232,6 +253,75 @@ export class OutfitStore {
       this.#recalcTagCounts()
     })
     await rm(this.assetDir(id), { recursive: true, force: true })
+  }
+
+  /**
+   * 这条素材被哪些历史记录引用过（生成结果 / 段输入的素材）。
+   * 有引用就不能物理删，否则历史记录会断图（架构 §3.3）。
+   * @param {string} assetId
+   * @returns {{ runs: string[], stageRuns: string[], total: number }}
+   */
+  assetReferences(assetId) {
+    const runs = Object.values(this.index.runs)
+      .filter((run) => (run.outputs ?? []).includes(assetId))
+      .map((run) => run.id)
+    const stageRuns = Object.values(this.index.stageRuns)
+      .filter((stageRun) => (stageRun.inputAssetIds ?? []).includes(assetId))
+      .map((stageRun) => stageRun.id)
+    return { runs, stageRuns, total: runs.length + stageRuns.length }
+  }
+
+  /**
+   * 删除素材：被历史引用过 → 归档（软删除，历史仍能打开原图）；没引用 → 连同文件物理删。
+   * @param {string} id
+   * @param {{ force?: boolean }} [options] force=true 时无视引用直接物理删（维护命令用，界面上不暴露）
+   * @returns {Promise<{ id: string, mode: 'archived'|'purged', references: { runs: string[], stageRuns: string[], total: number } }>}
+   */
+  async deleteAsset(id, options = {}) {
+    const references = this.assetReferences(id)
+    if (references.total > 0 && options.force !== true) {
+      await this.archiveAsset(id)
+      return { id, mode: 'archived', references }
+    }
+    await this.removeAsset(id)
+    return { id, mode: 'purged', references }
+  }
+
+  /**
+   * 批量改素材（移动槽位 / 加标签 / 去标签 / 归档）：一次落盘，失败整批不生效。
+   * @param {string[]} ids
+   * @param {{ slot?: string, addTags?: string[], removeTags?: string[], archived?: boolean }} patch
+   * @returns {Promise<{ updated: string[] }>}
+   */
+  async updateAssets(ids, patch = {}) {
+    const unique = [...new Set(ids)]
+    assertOutfit(unique.length > 0, 'invalid-asset', '批量操作至少要选一条素材')
+    return this.#mutate((index) => {
+      const add = patch.addTags ?? []
+      for (const tagId of add) {
+        assertOutfit(index.tags[tagId] !== undefined, 'not-found', `取不到标签：${tagId}`, { id: tagId })
+      }
+      const remove = new Set(patch.removeTags ?? [])
+      /** @type {{ id: string, next: any }[]} */
+      const planned = []
+      for (const id of unique) {
+        const current = index.assets[id]
+        assertOutfit(current !== undefined, 'not-found', `取不到素材：${id}`, { id })
+        const nextTags = current.tags.filter((tagId) => !remove.has(tagId))
+        for (const tagId of add) if (!nextTags.includes(tagId)) nextTags.push(tagId)
+        planned.push({
+          id,
+          next: updateAssetRecord(current, {
+            ...(patch.slot === undefined ? {} : { slot: patch.slot }),
+            ...(patch.archived === undefined ? {} : { archived: patch.archived }),
+            tags: nextTags,
+          }),
+        })
+      }
+      for (const item of planned) index.assets[item.id] = item.next
+      this.#recalcTagCounts()
+      return { updated: unique }
+    })
   }
 
   /**
@@ -299,6 +389,87 @@ export class OutfitStore {
         asset.tags = asset.tags.filter((tagId) => tagId !== id)
       }
       this.#recalcTagCounts()
+    })
+  }
+
+  /**
+   * 重命名标签（素材引用的是 id，所以改名字会自动同步到所有图片上）。
+   * @param {string} id
+   * @param {string} nextName
+   * @returns {Promise<any>} 改完的标签
+   */
+  async renameTag(id, nextName) {
+    const name = normalizeTagName(nextName)
+    assertOutfit(name.length > 0, 'invalid-tag', '标签名不能为空', { id })
+    return this.#mutate((index) => {
+      const tag = index.tags[id]
+      assertOutfit(tag !== undefined, 'not-found', `取不到标签：${id}`, { id })
+      assertOutfit(
+        !hasSameNameTag(Object.values(index.tags), name, tag.dimension, id),
+        'duplicate-tag',
+        `「${tag.dimension}」里已经有同名标签：${name}`,
+        { name, dimension: tag.dimension },
+      )
+      tag.name = name
+      return { ...tag }
+    })
+  }
+
+  /**
+   * 改标签（名字 / 色块）：名字走重命名规则，色块只做格式收敛。
+   * @param {string} id
+   * @param {{ name?: string, color?: string|null }} patch
+   * @returns {Promise<any>}
+   */
+  async updateTag(id, patch = {}) {
+    const name = patch.name === undefined ? undefined : normalizeTagName(patch.name)
+    if (name !== undefined) assertOutfit(name.length > 0, 'invalid-tag', '标签名不能为空', { id })
+    return this.#mutate((index) => {
+      const tag = index.tags[id]
+      assertOutfit(tag !== undefined, 'not-found', `取不到标签：${id}`, { id })
+      if (name !== undefined) {
+        assertOutfit(
+          !hasSameNameTag(Object.values(index.tags), name, tag.dimension, id),
+          'duplicate-tag',
+          `同一维度里已经有同名标签：${name}`,
+          { name, dimension: tag.dimension },
+        )
+        tag.name = name
+      }
+      if (patch.color !== undefined) {
+        tag.color = typeof patch.color === 'string' && patch.color.length > 0 ? patch.color : null
+      }
+      return { ...tag }
+    })
+  }
+
+  /**
+   * 合并标签：把 `fromIds` 全并进 `intoId`，素材引用去重，被并掉的标签删除，使用数重算。
+   * @param {string[]} fromIds
+   * @param {string} intoId
+   * @returns {Promise<{ into: any, removed: string[], movedAssets: number }>}
+   */
+  async mergeTags(fromIds, intoId) {
+    const sources = [...new Set(fromIds)].filter((id) => id !== intoId)
+    assertOutfit(sources.length > 0, 'invalid-merge', '合并至少要给一个「被并掉的标签」，且不能是目标标签自己', { fromIds, intoId })
+    return this.#mutate((index) => {
+      const target = index.tags[intoId]
+      assertOutfit(target !== undefined, 'not-found', `取不到合并目标标签：${intoId}`, { intoId })
+      for (const id of sources) {
+        assertOutfit(index.tags[id] !== undefined, 'not-found', `取不到要合并的标签：${id}`, { id })
+      }
+      const sourceSet = new Set(sources)
+      let movedAssets = 0
+      for (const asset of Object.values(index.assets)) {
+        if (!asset.tags.some((tagId) => sourceSet.has(tagId))) continue
+        const next = asset.tags.filter((tagId) => !sourceSet.has(tagId))
+        if (!next.includes(intoId)) next.push(intoId)
+        asset.tags = [...new Set(next)]
+        movedAssets += 1
+      }
+      for (const id of sources) delete index.tags[id]
+      this.#recalcTagCounts()
+      return { into: { ...target }, removed: sources, movedAssets }
     })
   }
 

@@ -1,8 +1,8 @@
 {
   "name": "dsh-outfit-studio",
-  "version": "0.1.0",
+  "version": "0.2.3",
   "private": true,
-  "description": "穿搭图工作室（DSH 插件）：素材 / 标签 / 配方 / 生成记录的领域模型与本地存储骨架",
+  "description": "穿搭图工作室（DSH 插件）：素材图库 + 标签管理 + 本地存储骨架",
   "type": "module",
   "main": "./src/index.js",
   "exports": {

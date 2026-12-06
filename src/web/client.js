@@ -551,6 +551,13 @@ window.__ModuleLoader__.load({
         color: kind === 'error' ? colors.error : colors.secondary,
         background: kind === 'error' ? 'color-mix(in srgb, ' + colors.error + ' 6%, transparent)' : colors.layer,
       }),
+      /** 抽屉的遮罩层：点空白处关掉（点抽屉内部不关）。 */
+      drawerLayer: {
+        position: 'fixed',
+        inset: 0,
+        zIndex: 39,
+        background: 'var(--dsw-alias-bg-mask-1, rgba(0,0,0,.44))',
+      },
       drawer: {
         position: 'fixed',
         top: 0,
@@ -1632,6 +1639,25 @@ window.__ModuleLoader__.load({
         return () => clearTimeout(timer)
       }, [job])
 
+      // 提示条 6 秒后自己消失，不留在页面上当装饰。
+      useEffect(() => {
+        if (notice === '') return undefined
+        const timer = setTimeout(() => setNotice(''), 6000)
+        return () => clearTimeout(timer)
+      }, [notice])
+
+      // Esc 也能关抽屉（点遮罩同理，但键盘更顺手）。
+      useEffect(() => {
+        if (!settingsOpen && editing === null) return undefined
+        const onKeyDown = (event) => {
+          if (event.key !== 'Escape') return
+          if (editing !== null) setEditing(null)
+          else setSettingsOpen(false)
+        }
+        window.addEventListener('keydown', onKeyDown)
+        return () => window.removeEventListener('keydown', onKeyDown)
+      }, [settingsOpen, editing])
+
       const options = useMemo(() => modelOptions(snapshot), [snapshot])
       const current = options.find((option) => option.key === selectedKey) ?? options[0] ?? null
       const capability = current?.model?.capability ?? {}
@@ -1928,35 +1954,47 @@ window.__ModuleLoader__.load({
         ),
         h('div', { style: styles.footerBar }, h('span', {}, '参考图来自图库'), h('span', {}, 'auth / quota / unsupported / policy 不重试 · timeout / upstream 重试 1 次')),
         settingsOpen
-          ? h(ChannelSettingsDrawer, {
-              snapshot,
-              tests,
-              busy,
-              onClose: () => setSettingsOpen(false),
-              onTest: testChannel,
-              onRemove: removeChannel,
-              onEdit: (channel) => setEditing({ channel }),
-              onNew: () => setEditing({ channel: null }),
-              onStress: runMockStress,
-              onSaved: async (message) => {
-                setNotice(message)
-                setEditing(null)
-                await load()
-              },
-            })
+          ? h(
+              'div',
+              { style: styles.drawerLayer, onClick: () => setSettingsOpen(false) },
+              // 抽屉内部的点击不冒泡到遮罩（否则点哪里都会关）
+              h(
+                'div',
+                { style: { display: 'contents' }, onClick: (event) => event.stopPropagation() },
+                h(ChannelSettingsDrawer, {
+                  snapshot,
+                  tests,
+                  busy,
+                  onClose: () => setSettingsOpen(false),
+                  onTest: testChannel,
+                  onRemove: removeChannel,
+                  onEdit: (channel) => setEditing({ channel }),
+                  onNew: () => setEditing({ channel: null }),
+                  onStress: runMockStress,
+                }),
+              ),
+            )
           : null,
         editing === undefined || editing === null
           ? null
-          : h(ChannelFormDrawer, {
-              channel: editing.channel,
-              snapshot,
-              onClose: () => setEditing(null),
-              onSaved: async (message) => {
-                setNotice(message)
-                setEditing(null)
-                await load()
-              },
-            }),
+          : h(
+              'div',
+              { style: styles.drawerLayer, onClick: () => setEditing(null) },
+              h(
+                'div',
+                { style: { display: 'contents' }, onClick: (event) => event.stopPropagation() },
+                h(ChannelFormDrawer, {
+                  channel: editing.channel,
+                  snapshot,
+                  onClose: () => setEditing(null),
+                  onSaved: async (message) => {
+                    setNotice(message)
+                    setEditing(null)
+                    await load()
+                  },
+                }),
+              ),
+            ),
       )
     }
 

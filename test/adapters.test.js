@@ -108,7 +108,8 @@ test('Seedream：参考图放 JSON image 数组，尺寸按 宽x高', () => {
   assert.equal(payload.size, '1440x1920')
   assert.equal(payload.image.length, 2)
   assert.ok(payload.image[0].startsWith('data:image/png;base64,'))
-  assert.equal(payload.sequential_image_generation, 'disabled')
+  // 2026-12-06 实测：火山方舟 doubao-seedream-5-0-pro 不认这个参数（400），所以默认不发。
+  assert.equal('sequential_image_generation' in payload, false)
   assert.equal(resolveSeedreamSize('2K'), '2K')
   assert.equal(resolveSeedreamSize('乱写'), '1024x1024')
 })
@@ -194,6 +195,23 @@ test('真实适配器：b64 回包能解析成文件字节；空 key 直接 auth
     (error) => error instanceof GenerationError && error.kind === 'auth',
   )
   assert.equal(noKeyFetch.calls.length, 0, '没配密钥就不该发出请求')
+})
+
+test('Seedream：上游拒绝某张参考图的格式时，给出「转 PNG」这种能照做的建议', async () => {
+  const capability = { text2img: true, multiRef: true, refMax: 4, mask: false, sizeStyle: 'wh_px', maxCount: 4 }
+  const model = { id: 'doubao-seedream-5-0-pro-260628', family: 'seedream', capability }
+  const fetchImpl = fakeFetch(() => ({
+    status: 400,
+    body: '{"error":{"code":"InvalidParameter","message":"The parameter `image` specified in the request are not valid: The request failed because the image format is not supported by the API."}}',
+  }))
+  await assert.rejects(
+    () => generateWithAdapter({ channel: channel(), model, prompt: '换装', refs: [ref()], count: 1, size: '1080x1920' }, { fetchImpl }),
+    (error) =>
+      error instanceof GenerationError &&
+      error.kind === 'unsupported' &&
+      /转成 PNG/.test(error.message) &&
+      /PNG/.test(error.suggestion),
+  )
 })
 
 test('预检：6 张参考图 → unsupported 人话；一个网络请求都不发', async () => {

@@ -46,8 +46,9 @@ export function buildRequest(ctx) {
   }
   if (refs.length > 0) {
     payload.image = refs.map((ref) => (ref.dataUrl ?? bytesToDataUrl(ref.bytes, ref.mime ?? 'image/png')))
-    // 方舟的「组图」默认会按提示词扩写张数，T3 只要「一次出 N 张」就关掉它，成本可控。
-    payload.sequential_image_generation = 'disabled'
+    // 不要发 `sequential_image_generation`：本机实测（2026-12-06，火山方舟 doubao-seedream-5-0-pro-260628）
+    // 上游直接 400 `InvalidParameter ... is not supported by the current model`。
+    // 想控制「一次出几张」只用 `n`；要组图能力得先确认该模型支持，再加回来。
   }
   const url = joinApiUrl(ctx.channel.endpoint, '/images/generations')
   const headers = { authorization: `Bearer ${key}`, 'content-type': 'application/json' }
@@ -92,7 +93,21 @@ export const seedreamAdapter = {
       timeoutMs: deps.timeoutMs,
       fetchImpl: deps.fetchImpl,
     })
-    assertUpstreamOk(response, `调用 ${request.url}`)
+    try {
+      assertUpstreamOk(response, `调用 ${request.url}`)
+    } catch (error) {
+      // 实测（2026-12-06）：方舟对部分 JPEG 编码变体会回
+      // `The parameter image ... the image format is not supported by the API`，
+      // 同一张图转成 PNG 就能过。上游的原文对人没用，换成一句能照做的。
+      if (error instanceof GenerationError && /image format is not supported/i.test(String(error.detail ?? ''))) {
+        throw new GenerationError('unsupported', '上游不接受这张参考图的格式（实测部分 JPEG 会被拒；转成 PNG 再试）', {
+          suggestion: '把参考图另存为 PNG（或重新导出成标准 JPEG）再试；也可以换 OpenAI Images 之类的渠道。',
+          detail: error.detail,
+          status: error.status,
+        })
+      }
+      throw error
+    }
     const images = await extractImages(response.json, { timeoutMs: deps.timeoutMs, fetchImpl: deps.fetchImpl })
     if (images.length === 0) {
       throw new GenerationError('upstream', '上游返回成功，但里面没有图片', {

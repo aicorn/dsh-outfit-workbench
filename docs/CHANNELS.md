@@ -112,20 +112,30 @@
 ## 7. 本机实测渠道能力表
 
 > 这张表是本卡验收的一部分：**只记录真跑过的结论**，没跑过的写「未实测」，不要猜。
+> 环境：本机 Windows / 2026-12-06 / 火山方舟 `https://ark.cn-beijing.volces.com/api/v3`（约 9 次真实调用）。
 
 | 渠道 | 模型 | 协议族 | 文生图 | 多图参考 | 参考图上限 | mask | 尺寸风格 | 单次张数 | 结论 / 备注 |
 |---|---|---|---|---|---|---|---|---|---|
 | 内置 mock | mock-ok | mock | ✅ | ✅ | 5 | ✅ | 档位 | 4 | 不联网、不花钱；并发 2 × 10 次不覆盖已验证 |
 | 内置 mock | mock-ref1 | mock | ✅ | ❌ | 1 | ❌ | 档位 | 1 | 用于验证「单图模型给 2 张 → unsupported」 |
 | 内置 mock | mock-text-only | mock | ✅ | ❌ | 0 | ❌ | 档位 | 1 | 用于验证「仅文生图给参考图 → unsupported」 |
+| 火山 方舟 | doubao-seedream-5-0-pro-260628 | seedream | ✅ 实测 43s / 25s / 15s | ✅ 实测（2 张一起给，28s 出图） | 声明 4；实测 2 张通过，**3–4 张未测** | ❌ 不支持 | 像素 | 声明 4；实测 1 | 见下方四条坑 |
+| 火山 方舟 | doubao-seedream-5-5-261028 | seedream | ✅ 实测（单图参考 200） | 未测（>1 张） | 声明 4 | 未测 | 像素 | 未测 | 与 5.0-pro 同端点同参数形态 |
+| 火山 方舟 | doubao-seedream-4-0 / 4-5 | seedream | 未测 | 未测 | — | — | — | — | 本账号 `InvalidEndpointOrModel.NotFound`（没开通 / 没权限） |
 
-> 真实渠道的行在「真实调用验收」之后回填（见下方 8）。没跑过的模型不要写「支持」。
+### 这个渠道踩到的四个坑（都已写进适配器或文档）
 
-### 已知的上游差异（还没实测，写成待验证）
+1. **`sequential_image_generation` 不能用**：带上就 400 `InvalidParameter ... is not supported by the current model`。适配器默认**不发**这个字段，一次出几张只靠 `n`。
+2. **某些 JPEG 编码变体会被拒**：同一张 1080×1920 图，Seedream 自己产出的 JPEG 报 `the image format is not supported by the API`，转成 PNG 就过（1.6MB PNG 也照样过，所以不是体积问题）。适配器把这条 400 翻成「转成 PNG 再试」的人话。
+3. **参考图既收公网 URL，也收 base64 data URL**（两种都实测 200）。所以「本机图片直接发给方舟」这条路是通的，不需要先传到某个图床。
+4. **输出格式是 JPEG**（Seedream 回 `b64_json`，解出来是 JPEG），落盘文件名因此是 `out-1.jpg`，预览按文件头识别，不受扩展名影响。
 
-- Seedream：方舟的 `sequential_image_generation` 默认会按提示词扩写张数，本插件强制发 `disabled`，实际行为待实测。
-- nanobanana：尺寸字段有的代理要求放进 `extra_body`，本插件按顶层 `aspect_ratio` / `image_size` 发，**可能 400**；实测后按结论改适配器或标「不可用」。
-- 各家「多图编辑」的真实上限与 `mask` 支持，只能靠真跑；`/models` 列出来的模型不代表网关原生支持生图协议。
+### 还没实测的
+
+- 3–4 张参考图同时给（声明上限 4，只验了 2 张）。
+- mask 相关（Seedream 族本身没有 mask 参数，面板上给这类模型开 mask 只会被丢掉并在 `notes` 里写明）。
+- OpenAI Images（`/images/edits` 多图 + mask）与 nanobanana（`aspect_ratio`/`image_size`）两条路**一次真实调用都没跑过**：本机只配了火山渠道。它们的请求形态有单测锁着，但上游是否照单全收要等有对应渠道时再补。
+
 
 ## 8. 不经过面板怎么跑一次真实调用
 

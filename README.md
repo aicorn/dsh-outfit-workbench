@@ -73,7 +73,7 @@ node scripts/seed.mjs --clean --data "$HOME/.dsh/outfit-studio/data"
 
 ```sh
 # 1) 打包（在仓库根目录）
-npm pack                        # 产出 dsh-outfit-studio-0.3.1.tgz
+npm pack                        # 产出 dsh-outfit-studio-0.3.2.tgz
 
 # 2) 把包放到稳定目录（不要放任务临时目录，否则 file: 依赖会断）
 #    ~/.dsh/plugin-packages/<任务ID>/
@@ -151,4 +151,5 @@ pnpm add file:<上一步的 .tgz 绝对路径>
 ## 未验证
 
 三段流水线的真实出图质量（脸像不像、服装颜色图案准不准）、各渠道参考图上限、单套成本与耗时，都还没有真实 API 实测；T3 已经能把渠道跑通并记录每次尝试与错误分类，`docs/CHANNELS.md` §7 的「本机实测渠道能力表」会在真实调用后回填（nanobanana 的尺寸字段各家代理有差异，可能 400）。T3 与 T6 会把结论回写到上面几份文档。
+
 

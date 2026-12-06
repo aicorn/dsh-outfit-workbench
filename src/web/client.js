@@ -1669,6 +1669,43 @@ window.__ModuleLoader__.load({
 
       const togglePick = (id) => setPicked((previous) => (previous.includes(id) ? previous.filter((item) => item !== id) : [...previous, id]))
 
+      /**
+       * 从本机导入参考图：先入库（槽位 style.ref），再按上限自动勾上。
+       * @param {File[]} files
+       */
+      const importRefs = async (files) => {
+        if (files.length === 0) return
+        setBusy(true)
+        let imported = 0
+        let selected = 0
+        let room = Math.max(0, refMax - picked.length)
+        for (const file of files) {
+          try {
+            const payload = await prepareUploadPayload(file, 'style.ref', FALLBACK_POLICY)
+            const saved = await postJson(API.assets, payload)
+            const asset = saved?.asset
+            if (asset === undefined) continue
+            imported += 1
+            setAssets((previous) => [asset, ...previous.filter((item) => item.id !== asset.id)])
+            if (room > 0) {
+              setPicked((previous) => (previous.includes(asset.id) ? previous : [...previous, asset.id]))
+              selected += 1
+              room -= 1
+            }
+          } catch (error) {
+            setError(`${file.name}：${error.message}`)
+          }
+        }
+        setBusy(false)
+        if (imported > 0) {
+          setNotice(
+            selected === imported
+              ? `已导入并选中 ${imported} 张`
+              : `已导入 ${imported} 张，自动选了 ${selected} 张（这个模型上限 ${refMax} 张）`,
+          )
+        }
+      }
+
       const submit = async () => {
         if (current === null) return
         setBusy(true)
@@ -1902,16 +1939,37 @@ window.__ModuleLoader__.load({
             h(
               'div',
               { style: styles.field },
-              h('label', { style: styles.fieldLabel }, `参考图 ${picked.length}/${refMax}`),
+              h(
+                'div',
+                { style: { display: 'flex', alignItems: 'center', gap: '6px' } },
+                h('label', { style: styles.fieldLabel }, `参考图 ${picked.length}/${refMax}`),
+                // 从本机导入：入库（槽位 style.ref）并自动选中，省得来回切到「图库」再回来
+                h(
+                  'label',
+                  { style: { ...styles.buttonSmall, marginLeft: 'auto', cursor: 'pointer' }, title: '从本机选图：会先存进图库，再自动勾上' },
+                  '＋ 导入图片',
+                  h('input', {
+                    type: 'file',
+                    accept: 'image/*',
+                    multiple: true,
+                    style: { display: 'none' },
+                    onChange: (event) => {
+                      const files = [...(event.target.files ?? [])]
+                      event.target.value = ''
+                      void importRefs(files)
+                    },
+                  }),
+                ),
+              ),
               assets.length === 0
-                ? h('div', { style: styles.empty }, '图库还没有素材：先去「图库」导几张')
+                ? h('div', { style: styles.empty }, '还没有素材：点上面的「＋ 导入图片」，或者去「图库」页签导')
                 : h(
                     'div',
                     { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, 64px)', gap: '6px', maxHeight: '168px', overflow: 'auto' } },
                     assets.slice(0, 40).map((asset) =>
                       h(
                         'div',
-                        { key: asset.id, style: picked.includes(asset.id) ? { ...styles.refPick, width: '64px' } : { ...styles.refPick, width: '64px' }, onClick: () => togglePick(asset.id) },
+                        { key: asset.id, style: picked.includes(asset.id) ? { ...styles.refPickOn, width: '64px' } : styles.refPick, onClick: () => togglePick(asset.id), title: asset.fileName ?? asset.id },
                         h('img', { src: `${API.assetFile}?id=${encodeURIComponent(asset.id)}&which=thumb`, alt: asset.fileName ?? asset.id, style: styles.refPickImage }),
                       ),
                     ),
@@ -1921,7 +1979,7 @@ window.__ModuleLoader__.load({
             h(
               'button',
               { type: 'button', style: { ...styles.buttonPrimary, width: '100%', padding: '8px 12px' }, disabled: !canGenerate, onClick: () => void submit() },
-              busy ? '提交中…' : '出图',
+              busy ? '处理中…' : '出图',
             ),
             h('div', { style: styles.groupHead }, h('span', { style: { fontSize: '12px', fontWeight: 600 } }, '最近的出图'), h('span', { style: styles.groupCount }, `${jobs.length} 条`)),
             jobs.length === 0
@@ -2286,3 +2344,4 @@ window.__ModuleLoader__.load({
     }
   },
 })
+

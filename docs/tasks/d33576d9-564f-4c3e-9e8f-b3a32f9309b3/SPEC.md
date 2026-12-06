@@ -1,0 +1,169 @@
+# 穿搭图工作室 T3：渠道配置 + 第三方生图适配层
+
+> 状态：**未确认**
+> 日期：2026-12-06
+> 目标变更记录：无
+>
+> 所有改动（含微改）都写完整 SPEC；微改可短。
+
+- 范围（本任务可写）：`package.json`、`src/index.js`、`src/http.js`、`src/domain/channel.js`、`src/domain/generation.js`、`src/domain/index.js`、`src/providers/index.js`、`src/providers/mock.js`、`src/providers/openai-images.js`、`src/providers/seedream.js`、`src/providers/nanobanana.js`、`src/providers/queue.js`、`src/providers/http-client.js`、`src/providers/README.md`、`src/store/channels.js`、`src/routes/channels.js`、`src/routes/generate.js`、`src/web/client.js`、`test/channel-domain.test.js`、`test/adapters.test.js`、`test/queue.test.js`、`test/channels-routes.test.js`、`test/plugin.test.js`、`docs/CHANNELS.md`、`README.md`、`docs/tasks/d33576d9-564f-4c3e-9e8f-b3a32f9309b3/SPEC.md`
+
+## 用户目标
+
+**目标变更记录**
+
+无（本卡首次起草，目标是任务卡原文 + 下方核对记录，至今未变更）。
+
+T2 之后图库里有真图了，但**图还出不来**：这一卡把「图从哪个渠道出」接上——你能在面板里配多个平台（各自一个 endpoint + 一个密钥 + 一份模型目录，一个平台下可以挂多个模型），配完能点一下测连通性；出图时上层只管「拿这几张参考图 + 这句提示词换一张图」，至于底层是 OpenAI Images、Seedream 还是 nanobanana，由适配层自己翻译；出图结果落盘、面板里直接能看到。
+
+**成功判据**（用户自己怎么看得出做到了）：
+
+- 面板上「渠道」页签里能加两个平台、每个平台挂两三个模型；密钥显示成 `sk-****abcd`，关掉面板再打开还在。
+- 拿一张真人全身照当底图 + 一张真实商品图，选一个真渠道出图，面板里出图成功并能看图。
+- 参考图一次给 6 张，直接告诉你「这个模型一次最多 5 张」，不是崩掉、也不是偷偷只用前 5 张。
+- 把密钥改错 → 明确说「密钥不对」；额度不够 → 明确说「额度不足」，而且**不会再自动试第二次**。
+- mock 渠道下并发 2 跑 10 次，10 张图各自独立落盘，不互相覆盖、不串。
+- `docs/CHANNELS.md` 里有一张「本机实测渠道能力表」，写清哪些模型真能多图编辑。
+
+**目标核对记录**（一条目标一行，已逐条向用户核对）：
+
+| 目标（一句话） | 当时给的选项 | 已选 / 原话 |
+|---|---|---|
+| A. 渠道怎么配 | ①面板加「渠道」页签 ②只做本机接口 + 命令配置 ③两样都要但页签后置 | **①面板里加一个「渠道」页签**；并补充原话「用户设置 base url, model name, api key，模型可以设置多个，平台也可以设置多个」 |
+| B. 真实渠道那三条验收怎么跑 | ①你填 key、我触发真实调用并核对 ②你自己在面板点、我按反馈回填 ③本卡全部 mock | **①「你填 key，我触发真实调用并核对（推荐）」** |
+| C. 下一步走原型还是直接 SPEC | ①直接写 SPEC ②先看原型（静态预览页） | **①直接写 SPEC**（页签用文字线框图描述） |
+
+## 非目标（这次不做）
+
+1. 不做 P1/P2/P3/P4 三段流水线、不做缓存与 ModelSheet、不做任务中心（Run/StageRun 落库）——那是 T4；本卡的出图入口只是「验证渠道能出图」的最小出图器，不写 `runs`。
+2. 不做评审用的视觉模型（架构 §7.5），本卡不接任何 chat 模型。
+3. 不做 DashScope 原生（qwen-image）、MiniMax、智谱 `glm-image` 的专门适配，也不做视频模型；这三个族按「其他」处理：能按 OpenAI 兼容跑就跑，跑不了就标「未实测 / 不支持」，不硬编。
+4. 不做密钥加密存储（本机明文 + 文件权限 + 界面脱敏），不做多机同步。
+5. 不做成本台账与单价估算（T6 再做），本卡只记调用次数与耗时。
+
+## 最小可运行版本
+
+面板「渠道」页签 → 加一个平台（endpoint + key + 模型名）→ 测连通性 ok → 从图库选 1 张全身照 + 1 张商品图 → 出图成功、面板里能看到图、文件真落在数据目录。加一个内置 mock 渠道，不填 key 也能把「出图 / 报错 / 并发」这套跑通。做到这些就算这张卡能用。
+
+## 关键交互 / 页面
+
+面板顶部从「图库 / 渠道」两个页签切（现有图库页签不动）：
+
+```text
+┌ 渠道 ───────────────────────────────────────────────────────────────┐
+│ [＋ 新增平台]   [跑 mock 验收（并发 2 × 10 次）]                      │
+│                                                                     │
+│ ▸ 内置 mock（不可删）                                                │
+│   mock-ok          文生图 · 多图 5 张 · mask · 比例                [试出图] │
+│   mock-ref1        文生图 · 多图 1 张                              [试出图] │
+│   mock-text-only   仅文生图                                        [试出图] │
+│                                                                     │
+│ ▸ 我的平台 A（https://…/v1）   key: sk-****9f3c   [测试连通性] [编辑] [删] │
+│   gpt-image-2.6    文生图 · 多图 5 张 · mask · 尺寸档              [试出图] │
+│   seedream-5.0     文生图 · 多图 4 张 · 宽高像素                   [试出图] │
+│                                                                     │
+│ 编辑平台 drawer：名称 / endpoint / api key（输入框只写不回显，显示脱敏值）│
+│                  模型目录：每行「模型名 + 协议族 + 能力（可逐项覆盖）」，   │
+│                  [从 /models 拉候选] 便利按钮（拉不到就手填）            │
+└─────────────────────────────────────────────────────────────────────┘
+
+试出图 drawer：模型 ▾ 提示词 │ 参考图（从图库多选，显示已选 N 张）│ 比例 ▾ │ 张数 ▾
+               [出图] → 状态行（排队 / 出图中 / 成功 / 失败+人话）
+               → 成功：缩略图网格 + 「打开原图」（同源 URL）
+               → 失败：分类徽章（auth / quota / unsupported / policy / timeout / upstream）+ 建议
+```
+
+- 「降级明说」：模型不支持 mask 时，试出图里 mask 选项灰掉并写「该模型不支持局部重绘，将按整图重绘」；`refMax=1` 的模型选第二张参考图时提示「这渠道一次只吃一张参考图」；仅文生图的模型在选择参考图后直接灰掉出图按钮并写原因。
+- 出图结果不塞进聊天、不塞 base64：面板用同源 URL `/api/outfit/generation-file?id=…&file=out-1.png` 显示。
+
+## 验收步骤（用户照着点 / 照着跑）
+
+> 勾选口径：`[x]` = 已用真 HTTP 链路 / 单测验过；`[ ]` = 需要你在装好的界面里点一遍（我这边没有浏览器可操作）。
+
+1. [x] 打开面板 →「渠道」页签 → 看到一个内置 mock 平台和三个 mock 模型；点「测试连通性」→ 显示 `ok`（mock 不联网）。〔`test/channels-routes.test.js` 走真 HTTP handler 验过「列表 + mock 连通性」；面板渲染在 `test/plugin.test.js` 里冒烟验过；真点一遍仍建议你确认〕
+2. [x] 选 `mock-ok` 出图：提示词 + 1 张参考图 → 成功，面板显示图，`data/generations/<id>/` 下有 `out-1.png` 与 `job.json`。〔HTTP 链路 + 落盘验过；面板 `<img>` 显示待你点〕
+3. [x] 选 `mock-ref1`，给 2 张参考图 → 报 `unsupported` +「这个模型一次只吃 1 张参考图」。
+4. [x] 给 6 张参考图（`mock-ok`，上限 5）→ 报 `unsupported` +「最多 5 张」，**不发起任何网络请求、不落盘**。
+5. [x] 「跑 mock 验收（并发 2 × 10 次）」→ 10 个任务全成功，10 个独立目录、10 个不同文件名。〔`test/queue.test.js` 用并发 2 跑 10 次，断言 10 个目录 / 10 个不同 sha256 / 并发峰值 = 2；面板按钮没点过〕
+6. [ ] 新增真平台（endpoint + key + 模型名）→ 测试连通性 → 选 1 张**真人全身照** + 1 张**真实商品图**出图 → 成功、面板可预览（预算 5–10 次真实调用）。〔**卡在密钥**：等用户给 key 后跑〕
+7. [ ] 把 key 改成错的 → 出图 → 报 `auth` +「密钥不对或没权限」。〔分类逻辑已用假 fetch 401 验过；真渠道未跑〕
+8. [x] 用额度不足的 key（或耗尽额度）→ 报 `quota`，且任务详情里 `attempts.length === 1`（**没有自动重试**）。〔mock 注入 + 假 fetch 429 双路径验过〕
+9. [ ] `docs/CHANNELS.md` 有「本机实测渠道能力表」，写清哪些模型支持多图编辑、上限几张、尺寸风格。〔表已建好并填了 3 行 mock；**真实渠道那几行还空着**，等第 6 条跑完回填〕
+10. [x] `pnpm test` 全绿（新增 4 组测试）。〔本期没有 pnpm，用 `node --test test/*.test.js`：92 项全绿〕
+
+## 边界与失败
+
+- 参考图超上限 / 仅文生图却给了参考图 / 给了 mask 而模型不支持（后者按降级：丢掉 mask 并在结果 `notes` 里写明）→ 都是 `unsupported`，**在发请求之前**判掉，不花钱。
+- 密钥为空 / 只填空格的渠道：列表里标「未配置密钥」，出图按钮灰掉，报错走 `auth` 分类。
+- 渠道或模型不存在 → `not-found`；`generate` 缺 model / prompt 为空且无参考图 → 400。
+- 上游 401/403 → `auth`；402 或 429 且响应体含 `insufficient_quota` / `billing` / `quota` → `quota`；400 且含 `unsupported` / `maximum` / `too many` / `mask` → `unsupported`；400/403 且含 `safety` / `moderation` / `policy` → `policy`；5xx → `upstream`；`AbortError` / `ETIMEDOUT` / `ECONNRESET` / `ENOTFOUND` → `timeout` 或 `upstream`。
+- 重试：只有 `timeout` / `upstream` 自动重试 1 次（共 2 次尝试），其余一律不重试；每次尝试都记进 `job.attempts`。
+- 超时：单次默认 120 秒（`OUTFIT_GEN_TIMEOUT_MS` 可覆盖），到点 abort，不会挂死面板。
+- 并发：队列并发默认 2（`OUTFIT_GEN_CONCURRENCY` 可覆盖，取值夹在 1–2）；每个任务写自己的 `data/generations/<jobId>/`，文件名带序号，天然不覆盖。
+- 重启：`data/generations/*/job.json` 是唯一真相，重开面板列表与预览仍可用；执行中的任务重启后标 `interrupted`（不会假装成功）。
+- 面板刷新：渠道列表与密钥脱敏值从接口重读，前端不缓存密钥原文。
+- 磁盘写失败 / 数据目录不可写 → 任务 `failed` + `upstream` 分类 + 人话（不吞错）。
+
+## 我已代定（技术选择与理由）
+
+1. **密钥存哪**：单独文件 `<dataDir>/channels.json`（首次写入 `chmod 0600`），不塞进 `index.json`——索引是「素材 / 标签 / 生成记录」的库，混进明文密钥会让导出、备份、测试夹具都带上密钥；单独文件也避免为它升索引版本。接口永远只回脱敏值（`sk-****` + 末 4 位），PATCH 里不给 `key` 字段就保持原值。
+2. **结果落盘**：`<dataDir>/generations/<jobId>/`（`out-1.png`… + `job.json`），由 `GET /api/outfit/generation-file` 同源读回；不进 `assets/`（那不是素材库，是出图产物，T4 归档时才决定要不要变素材）。理由：图库删除/归档逻辑不能被出图产物搅乱。
+3. **适配器契约**：每个族一个模块，导出 `{ family, capabilityDefault, buildRequest(ctx), parseResponse(res)`，`ctx` = 已校验的 `{model, prompt, refs[], mask?, size?, count}`；`fetch` 通过 `deps.fetchImpl` 注入（测试零网络）。理由：协议差异只在「怎么拼请求 / 怎么读响应」，队列、降级、错误分类共享一份实现，防止三族各写一套重试。
+4. **模型目录**：以手填为主（模型名 + 协议族 + 能力，能力可只填族默认值），`[从 /models 拉候选]` 只是便利按钮且**必须过滤**掉 chat / embedding 类模型。理由：多数网关的 `/models` 混着聊天模型，直接当生图目录会误导；而能力（是否支持多图 / mask）任何 `/models` 都不会告诉你。
+5. **尺寸风格** `sizeStyle`：`ratio`（nanobanana 走 `aspect_ratio` + `image_size` 档）、`wh_px`（Seedream 走 `size: "2048x2048"`）、`tier`（OpenAI Images 走 `size: "1024x1024"`）；面板只让用户选「比例 / 张数」，具体怎么翻译由适配器按 `sizeStyle` 决定。
+6. **试出图的参考图来源**：从图库多选（已有素材 id 直接用），也接受本地绝对路径（仅本机接口用，方便我用它会话里跑验收）。理由：T2 已经把真图导进图库了，再从磁盘选一遍是重复劳动。
+7. **出图记录不写 `runs` 表**：本卡只写 `generations/<jobId>/job.json`。理由：Run 的语义是「一次四段流水线」，T4 才建，现在占位会污染 T4 的状态机。
+8. **新增测试文件 4 个**（领域 / 适配器 / 队列 / 路由），继续用 `node --test`，零运行时依赖——沿用 T1/T2 的约束。
+
+## 待你拍板
+
+无（需要你拍板的三件事已在「目标核对记录」里定完；其余按「我已代定」执行）。
+
+## 回滚
+
+- 代码：`git revert <T3 合并提交>`，或删掉本卡新增的 `src/domain/channel.js`、`src/domain/generation.js`、`src/providers/*.js`、`src/routes/channels.js`、`src/routes/generate.js`、`src/store/channels.js`、`docs/CHANNELS.md` 与 4 个测试文件，并把 `src/index.js` 的路由注册回退一行。
+- 数据：本卡只**新增** `channels.json` 与 `generations/`，不动机库索引；回滚时删这两个即可，图库与标签不受影响。
+- 面板：`src/web/client.js` 的页签改动集中在一处，回退即回到只有图库。
+
+## 确认
+
+- 确认：已确认 2026-12-06，用户原话「确认」（此前已选「直接写 SPEC」与「你填 key，我触发真实调用并核对」）
+
+## 实现记录
+
+**改了哪些文件**
+
+- 新增领域：`src/domain/channel.js`（渠道 / 模型 / 能力声明 / 密钥脱敏 / 内置 mock 渠道）、`src/domain/generation.js`（六类错误分类 + 人话 + 预检）。
+- 新增适配层：`src/providers/index.js`（注册表 + 一次调用流程）、`http-client.js`（拼 URL / multipart / 超时与网络错误 / 从各家回包挖图 / 列 `/models`）、`mock.js`（zlib 现造 PNG、可注入六类失败）、`openai-images.js`、`seedream.js`、`nanobanana.js`、`queue.js`（并发 1–2、独立目录、有限重试）。
+- 新增存储：`src/store/channels.js`（`channels.json` 0600 + `generations/<jobId>/` + 重启标 `interrupted`）。
+- 新增路由：`src/routes/channels.js`（CRUD + 连通性测试）、`src/routes/generate.js`（提交 / 查 / 列表 / 同源预览）。
+- 接线：`src/index.js`（三个 provider + 注册 9 条新路由）、`src/http.js`（生图分类错误 → 状态码）、`src/domain/index.js`（新出口）。
+- 面板：`src/web/client.js`（图库 / 渠道两个页签、渠道卡、新增/编辑抽屉、试出图抽屉、mock 压测按钮）。
+- 文档：`docs/CHANNELS.md`（新）、`README.md`、`src/providers/README.md`。
+- 测试：新增 `test/channel-domain.test.js`、`test/adapters.test.js`、`test/queue.test.js`、`test/channels-routes.test.js`，并在 `test/plugin.test.js` 加了一条「渠道页签组件能渲染」的冒烟。
+
+**证据**
+
+| 验收点 | 命令 / 方式 | 结果 |
+|---|---|---|
+| 全量测试 | `node --test test/*.test.js` | 92 项全绿（本期 PATH 上没有 pnpm，用 node 直跑等价） |
+| 并发 2 × 10 次不串不覆盖 | `node --test test/queue.test.js` | 10 个任务全成功；10 个目录各 `job.json`+`out-1.png`；10 个 sha256 互不相同；并发峰值 = 2 |
+| 6 张参考图 → unsupported 且不发请求 | `test/adapters.test.js`「预检：6 张参考图」 | 假 fetch 调用次数 0；文案「最多 5 张参考图，你给了 6 张」 |
+| 单图 / 仅文生图模型的降级明说 | `test/channels-routes.test.js`、`test/adapters.test.js` | 400 + `unsupported`；mask 不支持时 `notes` 写明「已丢掉蒙版」 |
+| quota 不重试 / timeout 重试 1 次 | `test/queue.test.js`、`test/channels-routes.test.js` | quota `attempts.length=1`；timeout `attempts.length=2` |
+| 出图落盘 + 同源预览 | `test/channels-routes.test.js`「mock 出图成功」 | `files[0].url` → 读回 `content-type: image/png`，字节开头是 PNG |
+| 三协议族请求形态 | `test/adapters.test.js` | `/images/edits` multipart 两份 `image[]`；Seedream JSON `image` 数组；nanobanana `aspect_ratio`+`image_size` |
+| 密钥不外泄 | `test/channel-domain.test.js`、`test/channels-routes.test.js` | 列表 / 新建响应里搜不到密钥原文；preview 里 `Bearer ****` |
+| 渠道页签能渲染 | `test/plugin.test.js` | 五个组件在假 React 里渲染出节点，文案（页签 / 试出图 / 脱敏 key / 参考图上限）都在 |
+
+**没验证什么（如实写）**
+
+1. **真实渠道一次都没跑过**（验收第 6、7、9 条）：`docs/CHANNELS.md` §7 的真实渠道行还空着。原因是要用户提供 key（约 5–10 次真实调用，钱是用户的）；已问过一次但没在时限内拿到答复。
+2. **面板没有在真浏览器里点过**：我这边没有浏览器可操作，只做了「组件能渲染 + 文案对」的假 React 冒烟和真 HTTP 链路测试；页签的交互（点选、拖拽、抽屉遮罩）需要你在装好的界面里过一遍。
+3. **nanobanana 的尺寸字段**：各家代理对 `aspect_ratio` / `image_size` 放顶层还是 `extra_body` 不一致，可能 400 —— 这是协议未知项，必须真跑才能定。
+4. **Seedream `sequential_image_generation: disabled` 的实际行为**、各家真实参考图上限与 mask 支持，同样只能真跑才知道。
+
+**下一步（跑完真实渠道后要做的）**
+
+把 `channels.json` 里真实渠道的结论回填 `docs/CHANNELS.md` §7，并把本文第 6/7/9 条勾上；如果某族被证明不可用，改 `src/providers/<族>.js` 的请求形态或把它标成「不可用」，别留一句「尽力适配」糊过去。
+

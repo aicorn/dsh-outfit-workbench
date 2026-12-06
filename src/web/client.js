@@ -36,6 +36,12 @@ window.__ModuleLoader__.load({
       tags: '/api/outfit/tags',
       tag: '/api/outfit/tag',
       tagMerge: '/api/outfit/tag-merge',
+      channels: '/api/outfit/channels',
+      channel: '/api/outfit/channel',
+      channelTest: '/api/outfit/channel-test',
+      generate: '/api/outfit/generate',
+      generations: '/api/outfit/generations',
+      generationFile: '/api/outfit/generation-file',
     }
 
     /** 筛选条件存这里（面板关掉再打开，条件还在）。 */
@@ -1273,17 +1279,767 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // ─── 渠道页签（T3：渠道配置 + 试出图） ────────────────────────────────
+
+    /** 出图任务还在跑吗（决定要不要继续轮询）。 */
+    function isJobActive(job) {
+      return job !== null && job !== undefined && (job.status === 'queued' || job.status === 'running')
+    }
+
+    /**
+     * 任务状态 → 一句人话。
+     * @param {any} job
+     * @returns {string}
+     */
+    function jobStatusText(job) {
+      if (job === null || job === undefined) return ''
+      if (job.status === 'succeeded') return `成功：${job.files.length} 张，耗时 ${Math.round((job.durationMs ?? 0) / 1000)} 秒`
+      if (job.status === 'failed') return `失败（${job.error?.kind ?? '?'}）：${job.error?.message ?? ''}`
+      if (job.status === 'interrupted') return '中断：插件重启时还没跑完（不是成功）'
+      if (job.status === 'running') return `出图中…（第 ${(job.attempts ?? []).length + 1} 次尝试）`
+      return '排队中…'
+    }
+
+    /**
+     * 轮询出图任务直到它们都不再活跃（mock 压测与试出图都用它）。
+     * @param {string[]} ids
+     * @param {number} [timeoutMs]
+     * @returns {Promise<any[]>}
+     */
+    async function waitForJobs(ids, timeoutMs = 90000) {
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        const data = await requestJson(`${API.generations}?limit=50`)
+        const mine = (data.jobs ?? []).filter((job) => ids.includes(job.id))
+        if (mine.length === ids.length && mine.every((job) => !isJobActive(job))) return mine
+        await new Promise((resolve) => setTimeout(resolve, 400))
+      }
+      throw new Error(`等了 ${Math.round(timeoutMs / 1000)} 秒还有任务没结束；去任务列表看一眼，别重复提交`)
+    }
+
+    /** 顶部两个页签（图库 / 渠道）。 */
+    function StudioPanel() {
+      const [tab, setTab] = useState('gallery')
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0, minWidth: 0 } },
+        h(
+          'div',
+          { style: { display: 'flex', gap: '6px', padding: '10px 16px 0', borderBottom: `1px solid ${colors.border}` } },
+          h(
+            'button',
+            {
+              type: 'button',
+              style: tab === 'gallery' ? styles.chipOn : styles.chip,
+              onClick: () => setTab('gallery'),
+            },
+            '图库',
+          ),
+          h(
+            'button',
+            { type: 'button', style: tab === 'channels' ? styles.chipOn : styles.chip, onClick: () => setTab('channels') },
+            '渠道',
+          ),
+          h('span', { style: { ...styles.small, alignSelf: 'center', marginLeft: 'auto' } }, tab === 'gallery' ? '素材与标签' : '平台 / 密钥 / 模型与试出图'),
+        ),
+        tab === 'gallery' ? h(GalleryPanel) : h(ChannelPanel),
+      )
+    }
+
+    /**
+     * 一个模型一张小卡：能力声明 + 试出图入口。
+     * @param {{ channel: any, model: any, onTry: (channel: any, model: any) => void, onEdit: (channel: any) => void }} props
+     */
+    function ChannelCard(props) {
+      const channel = props.channel
+      const model = props.model
+      return h(
+        'div',
+        { style: { ...styles.card, width: '230px', cursor: 'default' } },
+        h(
+          'div',
+          { style: { ...styles.cardBody, gap: '6px' } },
+          h('div', { style: styles.cardName, title: model.id }, model.id),
+          h('div', { style: styles.small }, model.capabilityNote),
+          h(
+            'div',
+            { style: { display: 'flex', gap: '6px' } },
+            h(
+              'button',
+              {
+                type: 'button',
+                style: channel.usable ? styles.buttonPrimary : styles.button,
+                disabled: !channel.usable,
+                title: channel.usable ? '用这个模型出一张图' : '这个渠道还没配密钥',
+                onClick: () => props.onTry(channel, model),
+              },
+              '试出图',
+            ),
+          ),
+        ),
+      )
+    }
+
+    /** 渠道页签主体。 */
+    function ChannelPanel() {
+      const [snapshot, setSnapshot] = useState(null)
+      const [jobs, setJobs] = useState([])
+      const [error, setError] = useState('')
+      const [notice, setNotice] = useState('')
+      const [tests, setTests] = useState({})
+      const [editing, setEditing] = useState(null)
+      const [trying, setTrying] = useState(null)
+      const [busy, setBusy] = useState(false)
+
+      const reload = useCallback(async () => {
+        try {
+          const [channelData, jobData] = await Promise.all([
+            requestJson(API.channels),
+            requestJson(`${API.generations}?limit=20`),
+          ])
+          setSnapshot(channelData)
+          setJobs(jobData.jobs ?? [])
+          setError('')
+        } catch (err) {
+          setError(err.message)
+        }
+      }, [])
+
+      useEffect(() => {
+        void reload()
+      }, [reload])
+
+      // 有任务在跑就每 1.2 秒刷一次列表（不做忙碌轮询：没有活跃任务就不发请求）。
+      useEffect(() => {
+        if (!jobs.some((job) => isJobActive(job))) return undefined
+        const timer = setTimeout(async () => {
+          try {
+            const data = await requestJson(`${API.generations}?limit=20`)
+            setJobs(data.jobs ?? [])
+          } catch {
+            /* 下一次轮询再说 */
+          }
+        }, 1200)
+        return () => clearTimeout(timer)
+      }, [jobs])
+
+      const testChannel = async (channel) => {
+        setTests((previous) => ({ ...previous, [channel.id]: { ok: true, message: '测试中…' } }))
+        try {
+          const result = await postJson(`${API.channelTest}?id=${encodeURIComponent(channel.id)}`, {})
+          setTests((previous) => ({ ...previous, [channel.id]: result }))
+        } catch (err) {
+          setTests((previous) => ({ ...previous, [channel.id]: { ok: false, message: err.message } }))
+        }
+      }
+
+      const removeChannel = async (channel) => {
+        if (!window.confirm(`删除渠道「${channel.name}」？已有的出图记录不会删。`)) return
+        try {
+          await deleteJson(`${API.channel}?id=${encodeURIComponent(channel.id)}`)
+          setNotice(`已删掉渠道「${channel.name}」`)
+          await reload()
+        } catch (err) {
+          setError(err.message)
+        }
+      }
+
+      const runMockStress = async () => {
+        if (snapshot === null) return
+        const mock = snapshot.channels.find((channel) => channel.isMock === true)
+        if (mock === undefined) {
+          setError('没有内置 mock 渠道，无法跑压测')
+          return
+        }
+        setBusy(true)
+        setNotice('mock 压测：提交 10 个任务（并发上限 2）…')
+        try {
+          const submitted = []
+          for (let index = 0; index < 10; index += 1) {
+            const result = await postJson(API.generate, {
+              channelId: mock.id,
+              modelId: 'mock-ok',
+              prompt: `mock 压测第 ${index + 1} 张：深色外套 + 白衬衫`,
+              count: 1,
+            })
+            submitted.push(result.job.id)
+          }
+          const settled = await waitForJobs(submitted)
+          const succeeded = settled.filter((job) => job.status === 'succeeded')
+          const uniqueFiles = new Set(settled.flatMap((job) => (job.files ?? []).map((file) => `${job.id}/${file.file}`)))
+          const ok = settled.length === 10 && succeeded.length === 10 && uniqueFiles.size === 10
+          setNotice(
+            `mock 压测：${settled.length} 个任务，成功 ${succeeded.length} 个，独立文件 ${uniqueFiles.size} 个 → ${
+              ok ? '0 次覆盖、0 次串号' : '有异常，看下面的任务列表'
+            }`,
+          )
+          await reload()
+        } catch (err) {
+          setError(err.message)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      if (snapshot === null) {
+        return h('div', { style: styles.body }, h('div', { style: styles.empty }, '正在读取渠道…'))
+      }
+
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 } },
+        h(
+          'div',
+          { style: styles.header },
+          h('h2', { style: styles.title }, '渠道'),
+          h('span', { style: styles.subtitle }, `并发 ${snapshot.concurrency} · ${snapshot.retryNote}`),
+          h(
+            'div',
+            { style: { marginLeft: 'auto', display: 'flex', gap: '6px' } },
+            h('button', { type: 'button', style: styles.buttonPrimary, onClick: () => setEditing({ channel: null }) }, '＋ 新增平台'),
+            h('button', { type: 'button', style: styles.button, disabled: busy, onClick: runMockStress }, busy ? '压测中…' : '跑 mock 验收（并发 2 × 10 次）'),
+            h('button', { type: 'button', style: styles.button, onClick: () => void reload() }, '刷新'),
+          ),
+        ),
+        notice === '' ? null : h('div', { style: styles.banner('info') }, notice),
+        error === '' ? null : h('div', { style: styles.banner('error') }, error),
+        h(
+          'div',
+          { style: styles.body },
+          snapshot.channels.map((channel) => {
+            const test = tests[channel.id]
+            return h(
+              'div',
+              { key: channel.id, style: styles.group },
+              h(
+                'div',
+                { style: { ...styles.groupHead, flexWrap: 'wrap' } },
+                h('span', { style: styles.groupTitle }, channel.name),
+                h(
+                  'span',
+                  { style: styles.small },
+                  channel.isMock ? '内置 · 不联网 · 不花钱' : `${channel.endpoint} · key ${channel.keyMasked || '未配置'}`,
+                ),
+                channel.enabled === false ? h('span', { style: styles.small }, '（已停用）') : null,
+                h(
+                  'div',
+                  { style: { marginLeft: 'auto', display: 'flex', gap: '6px' } },
+                  h('button', { type: 'button', style: styles.button, onClick: () => void testChannel(channel) }, '测试连通性'),
+                  channel.isMock ? null : h('button', { type: 'button', style: styles.button, onClick: () => setEditing({ channel }) }, '编辑'),
+                  channel.isMock ? null : h('button', { type: 'button', style: styles.buttonDanger, onClick: () => void removeChannel(channel) }, '删除'),
+                ),
+              ),
+              test === undefined
+                ? null
+                : h(
+                    'div',
+                    { style: styles.banner(test.ok ? 'info' : 'error') },
+                    `${test.ok ? '✅' : '⚠️'} ${test.message}${test.suggestion ? `（${test.suggestion}）` : ''}`,
+                  ),
+              h(
+                'div',
+                { style: styles.grid },
+                channel.models.map((model) =>
+                  h(ChannelCard, {
+                    key: `${channel.id}:${model.id}`,
+                    channel,
+                    model,
+                    onTry: (targetChannel, targetModel) => setTrying({ channel: targetChannel, model: targetModel }),
+                  }),
+                ),
+              ),
+            )
+          }),
+          h(
+            'div',
+            { style: styles.group },
+            h(
+              'div',
+              { style: styles.groupHead },
+              h('span', { style: styles.groupTitle }, '最近的出图'),
+              h('span', { style: styles.small }, `${jobs.length} 条`),
+            ),
+            jobs.length === 0
+              ? h('div', { style: styles.empty }, '还没有出过图：点任意模型的「试出图」试试')
+              : jobs.map((job) =>
+                  h(
+                    'div',
+                    { key: job.id, style: { ...styles.tagRow, alignItems: 'flex-start', gap: '10px' } },
+                    h(
+                      'div',
+                      { style: { flex: '1 1 auto', display: 'flex', flexDirection: 'column', gap: '2px' } },
+                      h('span', { style: styles.rowName }, `${job.channelName} / ${job.modelId}${job.prompt ? ` · ${job.prompt.slice(0, 40)}` : ''}`),
+                      h('span', { style: styles.small }, jobStatusText(job)),
+                      (job.notes ?? []).map((note, index) => h('span', { key: index, style: styles.small }, `· ${note}`)),
+                      job.status === 'failed' && job.error?.suggestion
+                        ? h('span', { style: styles.small }, `建议：${job.error.suggestion}（尝试 ${(job.attempts ?? []).length} 次）`)
+                        : null,
+                    ),
+                    h(
+                      'div',
+                      { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
+                      (job.files ?? []).map((file) =>
+                        h('a', { key: file.file, href: file.url, target: '_blank', rel: 'noreferrer' },
+                          h('img', { src: file.url, alt: file.file, style: { width: '64px', height: '64px', objectFit: 'cover', borderRadius: '8px' } }),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+          ),
+        ),
+        editing === null ? null : h(ChannelFormDrawer, {
+          channel: editing.channel,
+          snapshot,
+          onClose: () => setEditing(null),
+          onSaved: async (message) => {
+            setNotice(message)
+            setEditing(null)
+            await reload()
+          },
+        }),
+        trying === null
+          ? null
+          : h(TryGenerateDrawer, {
+              channel: trying.channel,
+              model: trying.model,
+              snapshot,
+              onClose: () => {
+                setTrying(null)
+                void reload()
+              },
+            }),
+      )
+    }
+
+    /**
+     * 新增 / 编辑渠道的抽屉。
+     * @param {{ channel: any, snapshot: any, onClose: () => void, onSaved: (message: string) => Promise<void> }} props
+     */
+    function ChannelFormDrawer(props) {
+      const isNew = props.channel === null
+      const defaults = props.snapshot.familyDefaults ?? {}
+      const families = props.snapshot.families ?? []
+      const [name, setName] = useState(isNew ? '' : props.channel.name)
+      const [endpoint, setEndpoint] = useState(isNew ? '' : props.channel.endpoint)
+      const [key, setKey] = useState('')
+      const [rows, setRows] = useState(() => {
+        const source = isNew
+          ? [{ id: '', family: 'openai-images', capability: null }]
+          : props.channel.models.map((model) => ({ id: model.id, family: model.family, capability: model.capability }))
+        return source.map((model) => {
+          const base = model.capability ?? defaults[model.family] ?? {}
+          return {
+            id: model.id,
+            family: model.family,
+            text2img: base.text2img !== false,
+            multiRef: base.multiRef === true,
+            refMax: base.refMax ?? 1,
+            mask: base.mask === true,
+            sizeStyle: base.sizeStyle ?? 'tier',
+            maxCount: base.maxCount ?? 1,
+          }
+        })
+      })
+      const [error, setError] = useState('')
+      const [saving, setSaving] = useState(false)
+
+      const updateRow = (index, patch) => {
+        setRows((previous) => previous.map((row, position) => (position === index ? { ...row, ...patch } : row)))
+      }
+
+      const save = async () => {
+        setSaving(true)
+        setError('')
+        const models = rows.map((row) => ({
+          id: row.id.trim(),
+          family: row.family,
+          capability: {
+            text2img: row.text2img,
+            multiRef: row.multiRef,
+            refMax: Number(row.refMax),
+            mask: row.mask,
+            sizeStyle: row.sizeStyle,
+            maxCount: Number(row.maxCount),
+          },
+        }))
+        const payload = { name, endpoint, models }
+        // 密钥只在真的填了才发：面板显示的是脱敏值，回传空串会把它清空。
+        if (key.trim() !== '') payload.key = key.trim()
+        try {
+          if (isNew) {
+            await postJson(API.channels, payload)
+            await props.onSaved(`已新增渠道「${name}」`)
+          } else {
+            await patchJson(`${API.channel}?id=${encodeURIComponent(props.channel.id)}`, payload)
+            await props.onSaved(`已保存渠道「${name}」`)
+          }
+        } catch (err) {
+          setError(err.message)
+          setSaving(false)
+        }
+      }
+
+      return h(
+        'div',
+        { style: styles.drawer },
+        h(
+          'div',
+          { style: styles.drawerHead },
+          h('strong', { style: { fontSize: '13px' } }, isNew ? '新增平台' : `编辑：${props.channel.name}`),
+          h('button', { type: 'button', style: styles.button, onClick: props.onClose }, '关闭'),
+        ),
+        h(
+          'div',
+          { style: styles.drawerBody },
+          error === '' ? null : h('div', { style: styles.banner('error') }, error),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
+            h('label', { style: styles.small }, '渠道名'),
+            h('input', { style: styles.input, value: name, placeholder: '我的 OpenAI 代理', onChange: (event) => setName(event.target.value) }),
+            h('label', { style: styles.small }, 'endpoint（含 /v1，例如 https://api.openai.com/v1）'),
+            h('input', { style: styles.input, value: endpoint, placeholder: 'https://…', onChange: (event) => setEndpoint(event.target.value) }),
+            h('label', { style: styles.small }, isNew ? 'api key（只存本机，界面只显示脱敏值）' : `api key（留空＝不改；现在是 ${props.channel.keyMasked || '未配置'}）`),
+            h('input', {
+              style: styles.input,
+              type: 'password',
+              value: key,
+              placeholder: isNew ? 'sk-…' : '不填就保持原值',
+              autoComplete: 'off',
+              onChange: (event) => setKey(event.target.value),
+            }),
+          ),
+          h('div', { style: { ...styles.groupHead, marginTop: '14px' } },
+            h('span', { style: styles.groupTitle }, '模型目录'),
+            h('span', { style: styles.small }, '同一平台可以有多个模型，能力可以逐个改'),
+          ),
+          rows.map((row, index) =>
+            h(
+              'div',
+              { key: index, style: { ...styles.tagRow, flexWrap: 'wrap', alignItems: 'center', gap: '6px', padding: '8px 0' } },
+              h('input', {
+                style: { ...styles.input, minWidth: '150px' },
+                value: row.id,
+                placeholder: '模型名，例如 gpt-image-2.6',
+                onChange: (event) => updateRow(index, { id: event.target.value }),
+              }),
+              h(
+                'select',
+                {
+                  style: { ...styles.input, minWidth: '0' },
+                  value: row.family,
+                  onChange: (event) => {
+                    const family = event.target.value
+                    const base = defaults[family] ?? {}
+                    updateRow(index, {
+                      family,
+                      text2img: base.text2img !== false,
+                      multiRef: base.multiRef === true,
+                      refMax: base.refMax ?? 1,
+                      mask: base.mask === true,
+                      sizeStyle: base.sizeStyle ?? 'tier',
+                      maxCount: base.maxCount ?? 1,
+                    })
+                  },
+                },
+                families.map((family) => h('option', { key: family.id, value: family.id }, family.label)),
+              ),
+              h('label', { style: styles.small }, '参考图≤'),
+              h('input', {
+                style: { ...styles.input, minWidth: '48px', width: '56px' },
+                type: 'number',
+                min: 0,
+                max: 12,
+                value: row.refMax,
+                onChange: (event) => updateRow(index, { refMax: Number(event.target.value) }),
+              }),
+              h('label', { style: styles.small }, '一次≤'),
+              h('input', {
+                style: { ...styles.input, minWidth: '48px', width: '56px' },
+                type: 'number',
+                min: 1,
+                max: 9,
+                value: row.maxCount,
+                onChange: (event) => updateRow(index, { maxCount: Number(event.target.value) }),
+              }),
+              h(
+                'label',
+                { style: { ...styles.small, display: 'flex', alignItems: 'center', gap: '4px' } },
+                h('input', { type: 'checkbox', checked: row.text2img, onChange: (event) => updateRow(index, { text2img: event.target.checked }) }),
+                '文生图',
+              ),
+              h(
+                'label',
+                { style: { ...styles.small, display: 'flex', alignItems: 'center', gap: '4px' } },
+                h('input', { type: 'checkbox', checked: row.multiRef, onChange: (event) => updateRow(index, { multiRef: event.target.checked }) }),
+                '多图',
+              ),
+              h(
+                'label',
+                { style: { ...styles.small, display: 'flex', alignItems: 'center', gap: '4px' } },
+                h('input', { type: 'checkbox', checked: row.mask, onChange: (event) => updateRow(index, { mask: event.target.checked }) }),
+                'mask',
+              ),
+              h(
+                'select',
+                { style: { ...styles.input, minWidth: '0' }, value: row.sizeStyle, onChange: (event) => updateRow(index, { sizeStyle: event.target.value }) },
+                h('option', { value: 'tier' }, '尺寸：档位'),
+                h('option', { value: 'wh_px' }, '尺寸：像素'),
+                h('option', { value: 'ratio' }, '尺寸：比例'),
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  style: styles.buttonDanger,
+                  disabled: rows.length <= 1,
+                  onClick: () => setRows((previous) => previous.filter((_, position) => position !== index)),
+                },
+                '删',
+              ),
+            ),
+          ),
+          h(
+            'div',
+            { style: { display: 'flex', gap: '6px', marginTop: '10px' } },
+            h(
+              'button',
+              {
+                type: 'button',
+                style: styles.button,
+                onClick: () =>
+                  setRows((previous) => [
+                    ...previous,
+                    { id: '', family: 'openai-images', text2img: true, multiRef: true, refMax: 5, mask: true, sizeStyle: 'tier', maxCount: 4 },
+                  ]),
+              },
+              '＋ 加一个模型',
+            ),
+            h('button', { type: 'button', style: styles.buttonPrimary, disabled: saving, onClick: () => void save() }, saving ? '保存中…' : '保存'),
+          ),
+          h('div', { style: { ...styles.small, marginTop: '12px' } }, '提示：跑不通的时候先点「测试连通性」——它会调 /models，不花生图额度。'),
+        ),
+      )
+    }
+
+    /**
+     * 试出图抽屉：选参考图（从图库）、填提示词、出图、看结果。
+     * @param {{ channel: any, model: any, snapshot: any, onClose: () => void }} props
+     */
+    function TryGenerateDrawer(props) {
+      const capability = props.model.capability ?? {}
+      const sizeOptions = (props.snapshot.sizeOptions ?? {})[capability.sizeStyle] ?? ['1024x1024']
+      const [assets, setAssets] = useState(null)
+      const [picked, setPicked] = useState([])
+      const [prompt, setPrompt] = useState('')
+      const [size, setSize] = useState(sizeOptions[0])
+      const [count, setCount] = useState(1)
+      const [job, setJob] = useState(null)
+      const [error, setError] = useState('')
+      const [submitting, setSubmitting] = useState(false)
+
+      useEffect(() => {
+        let alive = true
+        requestJson(API.assets)
+          .then((data) => {
+            if (alive) setAssets(data.assets ?? [])
+          })
+          .catch(() => {
+            if (alive) setAssets([])
+          })
+        return () => {
+          alive = false
+        }
+      }, [])
+
+      useEffect(() => {
+        if (!isJobActive(job)) return undefined
+        const timer = setTimeout(async () => {
+          try {
+            const data = await requestJson(`${API.generate}?id=${encodeURIComponent(job.id)}`)
+            setJob(data.job)
+          } catch {
+            /* 下一次再试 */
+          }
+        }, 1200)
+        return () => clearTimeout(timer)
+      }, [job])
+
+      const refMax = capability.refMax ?? 0
+      const overLimit = refMax === 0 ? picked.length > 0 : picked.length > refMax
+      const limitHint =
+        refMax === 0
+          ? '这个模型只能文生图：不能给参考图'
+          : `这个模型一次最多 ${refMax} 张参考图${capability.multiRef ? '' : '（不支持多图，只能 1 张）'}`
+
+      const togglePick = (id) => {
+        setPicked((previous) => (previous.includes(id) ? previous.filter((item) => item !== id) : [...previous, id]))
+      }
+
+      const submit = async () => {
+        setSubmitting(true)
+        setError('')
+        try {
+          const result = await postJson(API.generate, {
+            channelId: props.channel.id,
+            modelId: props.model.id,
+            prompt,
+            refs: picked.map((id) => ({ assetId: id })),
+            size,
+            count: Number(count),
+          })
+          setJob(result.job)
+        } catch (err) {
+          setError(err.message)
+        } finally {
+          setSubmitting(false)
+        }
+      }
+
+      return h(
+        'div',
+        { style: styles.drawer },
+        h(
+          'div',
+          { style: styles.drawerHead },
+          h('strong', { style: { fontSize: '13px' } }, `试出图：${props.channel.name} / ${props.model.id}`),
+          h('button', { type: 'button', style: styles.button, onClick: props.onClose }, '关闭'),
+        ),
+        h(
+          'div',
+          { style: styles.drawerBody },
+          h('div', { style: styles.small }, props.model.capabilityNote),
+          h('div', { style: { ...styles.banner('info'), margin: '8px 0' } }, limitHint),
+          error === '' ? null : h('div', { style: styles.banner('error') }, error),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px' } },
+            h('label', { style: styles.small }, '提示词'),
+            h('textarea', {
+              style: { ...styles.input, minHeight: '64px', resize: 'vertical' },
+              value: prompt,
+              placeholder: '例如：把这张商品图穿到模特身上，保持脸和姿势不变',
+              onChange: (event) => setPrompt(event.target.value),
+            }),
+            h(
+              'div',
+              { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' } },
+              h('span', { style: styles.small }, '尺寸'),
+              h(
+                'select',
+                { style: styles.input, value: size, onChange: (event) => setSize(event.target.value) },
+                sizeOptions.map((option) => h('option', { key: option, value: option }, option)),
+              ),
+              h('span', { style: styles.small }, '张数'),
+              h('input', {
+                style: { ...styles.input, width: '64px', minWidth: '0' },
+                type: 'number',
+                min: 1,
+                max: capability.maxCount ?? 1,
+                value: count,
+                onChange: (event) => setCount(event.target.value),
+              }),
+              h('span', { style: styles.small }, `（最多 ${capability.maxCount ?? 1} 张）`),
+            ),
+          ),
+          h('div', { style: { ...styles.groupHead, marginTop: '12px' } },
+            h('span', { style: styles.groupTitle }, '参考图'),
+            h('span', { style: styles.small }, `已选 ${picked.length} 张`),
+          ),
+          assets === null
+            ? h('div', { style: styles.empty }, '正在读图库…')
+            : assets.length === 0
+              ? h('div', { style: styles.empty }, '图库里还没有素材：先去「图库」页签导几张图')
+              : h(
+                  'div',
+                  { style: styles.grid },
+                  assets.slice(0, 24).map((asset) =>
+                    h(
+                      'div',
+                      {
+                        key: asset.id,
+                        style: picked.includes(asset.id) ? { ...styles.cardOn, width: '92px' } : { ...styles.card, width: '92px' },
+                        onClick: () => togglePick(asset.id),
+                      },
+                      h('img', {
+                        src: `${API.assetFile}?id=${encodeURIComponent(asset.id)}&which=thumb`,
+                        alt: asset.fileName ?? asset.id,
+                        style: { ...styles.cardImage, height: '72px' },
+                      }),
+                      h('div', { style: { ...styles.cardBody, padding: '4px 6px' } }, h('div', { style: styles.small }, asset.slot)),
+                    ),
+                  ),
+                ),
+          overLimit ? h('div', { style: styles.banner('error') }, limitHint) : null,
+          h(
+            'div',
+            { style: { display: 'flex', gap: '6px', marginTop: '12px' } },
+            h(
+              'button',
+              {
+                type: 'button',
+                style: styles.buttonPrimary,
+                disabled: submitting || overLimit || props.channel.usable !== true,
+                onClick: () => void submit(),
+              },
+              submitting ? '提交中…' : '出图',
+            ),
+            props.channel.usable === true ? null : h('span', { style: styles.small }, '这个渠道还没配密钥，先编辑渠道填 key'),
+          ),
+          job === null
+            ? null
+            : h(
+                'div',
+                { style: { marginTop: '14px' } },
+                h('div', { style: isJobActive(job) ? styles.banner('info') : styles.banner(job.status === 'succeeded' ? 'info' : 'error') }, jobStatusText(job)),
+                (job.notes ?? []).map((note, index) => h('div', { key: index, style: styles.small }, `· ${note}`)),
+                job.status === 'failed' && job.error?.suggestion
+                  ? h('div', { style: styles.small }, `建议：${job.error.suggestion}（共尝试 ${(job.attempts ?? []).length} 次）`)
+                  : null,
+                job.status === 'failed' && job.error?.detail
+                  ? h('div', { style: styles.small }, `上游原文：${String(job.error.detail).slice(0, 200)}`)
+                  : null,
+                h(
+                  'div',
+                  { style: { ...styles.grid, marginTop: '8px' } },
+                  (job.files ?? []).map((file) =>
+                    h('a', { key: file.file, href: file.url, target: '_blank', rel: 'noreferrer', title: '打开原图' },
+                      h('img', {
+                        src: file.url,
+                        alt: file.file,
+                        style: { width: '150px', height: '150px', objectFit: 'cover', borderRadius: '8px', border: `1px solid ${colors.border}` },
+                      }),
+                    ),
+                  ),
+                ),
+              ),
+        ),
+      )
+    }
+
     return {
       inject: ['slots'],
       PANEL_KEY,
       apply(ctx) {
         ctx.effect(
-          () => ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_KEY }, GalleryPanel)),
+          () => ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_KEY }, StudioPanel)),
           'outfit-studio: gallery panel',
         )
       },
       // Node 侧单测引用同一份实现；浏览器里也用这些函数。
-      __internals: { fitWithin, toQuery, dominantColorFromRgba, buildUploadPayload, DIMENSION_ORDER, API, FALLBACK_POLICY },
+      __internals: {
+        fitWithin,
+        toQuery,
+        dominantColorFromRgba,
+        buildUploadPayload,
+        DIMENSION_ORDER,
+        API,
+        FALLBACK_POLICY,
+        jobStatusText,
+        isJobActive,
+        StudioPanel,
+        ChannelPanel,
+        ChannelCard,
+        ChannelFormDrawer,
+        TryGenerateDrawer,
+      },
     }
   },
 })

@@ -148,6 +148,7 @@ npm pack && cd ~/.dsh/profiles/desktop && pnpm add file:<tgz 绝对路径>   # �
 - `node --test test/*.test.js` → 55 passed / 0 failed。
 - 端到端冒烟（真 `http.Server` + 真 `fetch`）：导入 6 张各归其位、三档文件落盘、缩略图可读、`.txt`/0 字节被拒、三标签 AND 筛选、文件名 / 分区筛选、改名同步、合并使用数相加、删标签无悬空、有引用归档 / 无引用物理删、重开数据还在 —— 26/26。
 - 真机验证：装 0.2.1 后 `GET /api/outfit/health` 返回 `{ok:true,version:"0.2.1"}`（宿主半确实加载了）；当时**场景入口缺失**，按 §13.6 补了预设与面板 key。
+- 真机验证（0.2.2）：场景在宿主 roster 里出现但被标 `broken`（「预设不可用」）——原因是我这份预设给 `@deepseek-ai/dsh-tool-fs-search` 没配 config，而该插件的 schema 要求 `sampleOverCapGlobResults`。0.2.3 补上该 config、并把 `skills` / `tool-skill` 对齐网文写作台那份已知可用的写法后，宿主重启即**激活成功**（用户确认「现在激活了」；`/api/outfit/health` 返回 0.2.3）。另外用工作台正式接口 `POST /api/workbench/scenes/outfit/enable` 启用了该场景（绑定行 `presetId=outfit`，工作区待用户保存）。
 
 **没验证什么**
 

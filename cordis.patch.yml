@@ -36,8 +36,20 @@
               write: true
               edit: true
               applyPatch: false
+          # ⚠️ 这个插件的 config 必须给：缺了 `sampleOverCapGlobResults` 会让整份预设激活失败
+          # （workbench 里显示「预设不可用 / 预设激活失败」）。写法对齐网文写作台那份。
           - id: tool-fs-search
             name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          # 技能挂载位（T5 会往 skills/ 里放 outfit-designer）；现在只有 README。
+          - id: skills
+            name: '@deepseek-ai/dsh-skill-filesystem'
+            config:
+              includeDefaultRoots: false
+              bundledSkillDir: !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('dsh-outfit-studio/package.json')), 'skills')
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
 
 # 本包自己的 host 半：注册 /api/outfit/* 数据接口，并让 client 半（dsh.client）被加载。
 # client-modules 只扫描 Host Loader 的包级条目，所以这一条必须存在。

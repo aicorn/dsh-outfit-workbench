@@ -30,7 +30,7 @@
     "node": ">=22.19.0"
   },
   "scripts": {
-    "test": "node --test test/*.test.js",
+    "test": "node --test --test-concurrency=1 test/*.test.js",
     "seed": "node scripts/seed.mjs",
     "clean": "node scripts/seed.mjs --clean"
   }

@@ -89,7 +89,7 @@ T2 之后图库里有真图了，但**图还出不来**：这一卡把「图从�
 7. [ ] 把 key 改成错的 → 出图 → 报 `auth` +「密钥不对或没权限」。〔分类逻辑已用假 fetch 401 验过；真渠道未跑〕
 8. [x] 用额度不足的 key（或耗尽额度）→ 报 `quota`，且任务详情里 `attempts.length === 1`（**没有自动重试**）。〔mock 注入 + 假 fetch 429 双路径验过〕
 9. [ ] `docs/CHANNELS.md` 有「本机实测渠道能力表」，写清哪些模型支持多图编辑、上限几张、尺寸风格。〔表已建好并填了 3 行 mock；**真实渠道那几行还空着**，等第 6 条跑完回填〕
-10. [x] `pnpm test` 全绿（新增 4 组测试）。〔本期没有 pnpm，用 `node --test test/*.test.js`：92 项全绿〕
+10. [x] `pnpm test` 全绿（新增 4 组测试）。〔本期没有 pnpm，用 `npm test`（= `node --test --test-concurrency=1 test/*.test.js`）：92 项全绿〕
 
 ## 边界与失败
 
@@ -138,8 +138,9 @@ T2 之后图库里有真图了，但**图还出不来**：这一卡把「图从�
 - 新增存储：`src/store/channels.js`（`channels.json` 0600 + `generations/<jobId>/` + 重启标 `interrupted`）。
 - 新增路由：`src/routes/channels.js`（CRUD + 连通性测试）、`src/routes/generate.js`（提交 / 查 / 列表 / 同源预览）。
 - 接线：`src/index.js`（三个 provider + 注册 9 条新路由）、`src/http.js`（生图分类错误 → 状态码）、`src/domain/index.js`（新出口）。
-- 面板：`src/web/client.js`（图库 / 渠道两个页签、渠道卡、新增/编辑抽屉、试出图抽屉、mock 压测按钮）。
+- 面板：`src/web/client.js`（图库 / 生图两个页签）。
   - 视觉按用户要求对齐「团团TV」的设计语言（同一套 DSH alias tokens）：下划线式页签、`bg-layer-1 + border-l1` 细边卡片、`radius-md` 圆角、主按钮**反色填充**（label-primary 底 + bg-base 字）、能力用小块标签代替长句、状态用 tinted 胶囊、抽屉底部固定操作条 + 面板底部说明条。
+  - 主窗结构按用户反馈改为**「大图舞台 + 右侧控制栏」**：出图结果占满左半区（多张可切换、可打开原图），右栏是模型 / 提示词 / 参考图 / 尺寸张数 / 出图 + 最近出图列表；**渠道与密钥收进右上角「渠道设置」抽屉**，主窗不再堆配置项。
 - 文档：`docs/CHANNELS.md`（新）、`README.md`、`src/providers/README.md`。
 - 测试：新增 `test/channel-domain.test.js`、`test/adapters.test.js`、`test/queue.test.js`、`test/channels-routes.test.js`，并在 `test/plugin.test.js` 加了一条「渠道页签组件能渲染」的冒烟。
 
@@ -147,7 +148,7 @@ T2 之后图库里有真图了，但**图还出不来**：这一卡把「图从�
 
 | 验收点 | 命令 / 方式 | 结果 |
 |---|---|---|
-| 全量测试 | `node --test test/*.test.js` | 92 项全绿（本期 PATH 上没有 pnpm，用 node 直跑等价） |
+| 全量测试 | `npm test`（= `node --test --test-concurrency=1 test/*.test.js`） | 92 项全绿（本期 PATH 上没有 pnpm，用 node 直跑等价；改成串行是因为 Windows 下并行跑 11 组测试偶发文件 IO 抖动，单跑/串行稳定） |
 | 并发 2 × 10 次不串不覆盖 | `node --test test/queue.test.js` | 10 个任务全成功；10 个目录各 `job.json`+`out-1.png`；10 个 sha256 互不相同；并发峰值 = 2 |
 | 6 张参考图 → unsupported 且不发请求 | `test/adapters.test.js`「预检：6 张参考图」 | 假 fetch 调用次数 0；文案「最多 5 张参考图，你给了 6 张」 |
 | 单图 / 仅文生图模型的降级明说 | `test/channels-routes.test.js`、`test/adapters.test.js` | 400 + `unsupported`；mask 不支持时 `notes` 写明「已丢掉蒙版」 |
@@ -167,4 +168,5 @@ T2 之后图库里有真图了，但**图还出不来**：这一卡把「图从�
 **下一步（跑完真实渠道后要做的）**
 
 把 `channels.json` 里真实渠道的结论回填 `docs/CHANNELS.md` §7，并把本文第 6/7/9 条勾上；如果某族被证明不可用，改 `src/providers/<族>.js` 的请求形态或把它标成「不可用」，别留一句「尽力适配」糊过去。
+
 

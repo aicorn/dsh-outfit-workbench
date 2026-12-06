@@ -1507,6 +1507,18 @@ window.__ModuleLoader__.load({
     }
 
     /** 顶部两个页签（图库 / 渠道）。 */
+    /** 渠道 × 模型 扁平化成下拉项（右上角「模型」用）。 */
+    function modelOptions(snapshot) {
+      const options = []
+      for (const channel of snapshot?.channels ?? []) {
+        for (const model of channel.models ?? []) {
+          options.push({ key: `${channel.id}::${model.id}`, channel, model })
+        }
+      }
+      return options
+    }
+
+    /** 顶部两个页签（图库 / 生图）。 */
     function StudioPanel() {
       const [tab, setTab] = useState('gallery')
       return h(
@@ -1516,77 +1528,83 @@ window.__ModuleLoader__.load({
           'div',
           { style: styles.tabStrip },
           h('button', { type: 'button', style: tab === 'gallery' ? styles.tabOn : styles.tab, onClick: () => setTab('gallery') }, '图库'),
-          h('button', { type: 'button', style: tab === 'channels' ? styles.tabOn : styles.tab, onClick: () => setTab('channels') }, '渠道'),
-          h('span', { style: { ...styles.small, alignSelf: 'center', marginLeft: 'auto' } }, tab === 'gallery' ? '素材与标签' : '平台 / 密钥 / 模型与试出图'),
+          h('button', { type: 'button', style: tab === 'generate' ? styles.tabOn : styles.tab, onClick: () => setTab('generate') }, '生图'),
+          h('span', { style: { ...styles.small, alignSelf: 'center', marginLeft: 'auto' } }, tab === 'gallery' ? '素材与标签' : '选模型 → 出图 → 看大图'),
         ),
-        tab === 'gallery' ? h(GalleryPanel) : h(ChannelPanel),
+        tab === 'gallery' ? h(GalleryPanel) : h(GeneratePanel),
       )
     }
 
     /**
-     * 一个模型一张卡：协议族胶囊 + 能力小块 + 底部试出图。
-     * @param {{ channel: any, model: any, onTry: (channel: any, model: any) => void }} props
+     * 一列「渠道设置」里的渠道行（列表 + 测试 + 编辑 + 删除）。
+     * @param {{ channel: any, test: any, onTest: (channel: any) => void, onEdit: (channel: any) => void, onRemove: (channel: any) => void }} props
      */
-    function ChannelCard(props) {
+    function ChannelRow(props) {
       const channel = props.channel
-      const model = props.model
-      const chips = capabilityChips(model.capability)
+      const test = props.test
       return h(
         'div',
-        { style: { ...styles.card, width: 'auto', cursor: 'default' } },
+        { style: { display: 'flex', flexDirection: 'column', gap: '6px', padding: '10px 0', borderBottom: `1px solid ${colors.border}` } },
         h(
           'div',
-          { style: { display: 'flex', alignItems: 'center', gap: '8px', padding: '10px 12px 0' } },
-          h('span', { style: styles.pill('mute') }, FAMILY_SHORT[model.family] ?? model.family),
-        ),
-        h(
-          'div',
-          { style: { ...styles.cardBody, padding: '6px 12px 10px' } },
-          h('div', { style: styles.cardName, title: model.id }, model.id),
+          { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+          h('span', { style: { fontSize: '13px', fontWeight: 600 } }, channel.name),
+          channel.isMock
+            ? h('span', { style: styles.pill('mute') }, '不联网 · 不花钱')
+            : h('span', { style: { ...styles.small, wordBreak: 'break-all' } }, channel.endpoint),
+          channel.isMock ? null : h('span', { style: { ...styles.capChip, fontFamily: 'ui-monospace, Consolas, monospace' } }, channel.keyMasked || '未配置密钥'),
+          test === undefined ? null : h('span', { style: styles.pill(test.ok ? 'ok' : 'err') }, test.ok ? '已连通' : test.kind ?? '连不通'),
           h(
-            'div',
-            { style: styles.capChips },
-            chips.map((chip) => h('span', { key: chip, style: styles.capChip }, chip)),
+            'span',
+            { style: { marginLeft: 'auto', display: 'flex', gap: '6px' } },
+            h('button', { type: 'button', style: styles.buttonSmall, onClick: () => props.onTest(channel) }, '测试连通性'),
+            channel.isMock ? null : h('button', { type: 'button', style: styles.buttonSmall, onClick: () => props.onEdit(channel) }, '编辑'),
+            channel.isMock ? null : h('button', { type: 'button', style: styles.buttonDanger, onClick: () => props.onRemove(channel) }, '删除'),
           ),
         ),
-        h(
+        channel.isMock ? null : h(
           'div',
-          { style: styles.cardFoot },
-          h(
-            'button',
-            {
-              type: 'button',
-              style: channel.usable ? styles.buttonSmallPrimary : styles.buttonSmall,
-              disabled: !channel.usable,
-              title: channel.usable ? '用这个模型出一张图' : '这个渠道还没配密钥',
-              onClick: () => props.onTry(channel, model),
-            },
-            '试出图',
-          ),
-          channel.usable ? null : h('span', { style: styles.small }, '未配密钥'),
+          { style: { display: 'flex', flexWrap: 'wrap', gap: '4px' } },
+          channel.models.map((model) => h('span', { key: model.id, style: styles.capChip }, `${model.id} · 参考图 ≤${model.capability.refMax}`)),
         ),
+        test === undefined || test.ok ? null : h('div', { style: { ...styles.small, color: colors.error } }, `${test.message}${test.suggestion ? `（${test.suggestion}）` : ''}`),
       )
     }
 
-    /** 渠道页签主体。 */
-    function ChannelPanel() {
-      const [snapshot, setSnapshot] = useState(null)
+    /**
+     * 生图主窗：左边大图舞台，右边控制栏（模型 / 提示词 / 参考图 / 尺寸张数 / 出图）。
+     * 渠道与密钥收进右上角「渠道设置」抽屉——主窗留给结果。
+     * @param {{ initialSnapshot?: any }} [props] 单测可直接喂一份渠道快照，省掉网络
+     */
+    function GeneratePanel(props) {
+      const [snapshot, setSnapshot] = useState(props?.initialSnapshot ?? null)
+      const [assets, setAssets] = useState([])
       const [jobs, setJobs] = useState([])
+      const [selectedKey, setSelectedKey] = useState('')
+      const [prompt, setPrompt] = useState('')
+      const [picked, setPicked] = useState([])
+      const [size, setSize] = useState('')
+      const [count, setCount] = useState(1)
+      const [job, setJob] = useState(null)
+      const [stageIndex, setStageIndex] = useState(0)
       const [error, setError] = useState('')
       const [notice, setNotice] = useState('')
-      const [tests, setTests] = useState({})
-      const [editing, setEditing] = useState(null)
-      const [trying, setTrying] = useState(null)
       const [busy, setBusy] = useState(false)
+      const [settingsOpen, setSettingsOpen] = useState(false)
+      /** null = 没开表单；{ channel: null } = 新增；{ channel } = 编辑。 */
+      const [editing, setEditing] = useState(null)
+      const [tests, setTests] = useState({})
 
-      const reload = useCallback(async () => {
+      const load = useCallback(async () => {
         try {
-          const [channelData, jobData] = await Promise.all([
+          const [channelData, jobData, assetData] = await Promise.all([
             requestJson(API.channels),
             requestJson(`${API.generations}?limit=20`),
+            requestJson(API.assets),
           ])
           setSnapshot(channelData)
           setJobs(jobData.jobs ?? [])
+          setAssets(assetData.assets ?? [])
           setError('')
         } catch (err) {
           setError(err.message)
@@ -1594,22 +1612,59 @@ window.__ModuleLoader__.load({
       }, [])
 
       useEffect(() => {
-        void reload()
-      }, [reload])
+        void load()
+      }, [load])
 
-      // 有任务在跑就每 1.2 秒刷一次列表（不做忙碌轮询：没有活跃任务就不发请求）。
+      // 舞台上的任务还在跑就每 1.2 秒刷一次（没在跑就不发请求）。
       useEffect(() => {
-        if (!jobs.some((job) => isJobActive(job))) return undefined
+        if (!isJobActive(job)) return undefined
         const timer = setTimeout(async () => {
           try {
-            const data = await requestJson(`${API.generations}?limit=20`)
-            setJobs(data.jobs ?? [])
+            const data = await requestJson(`${API.generate}?id=${encodeURIComponent(job.id)}`)
+            setJob(data.job)
+            if (!isJobActive(data.job)) {
+              setJobs((previous) => [data.job, ...previous.filter((item) => item.id !== data.job.id)])
+            }
           } catch {
-            /* 下一次轮询再说 */
+            /* 下一次再试 */
           }
         }, 1200)
         return () => clearTimeout(timer)
-      }, [jobs])
+      }, [job])
+
+      const options = useMemo(() => modelOptions(snapshot), [snapshot])
+      const current = options.find((option) => option.key === selectedKey) ?? options[0] ?? null
+      const capability = current?.model?.capability ?? {}
+      const sizeOptions = (snapshot?.sizeOptions ?? {})[capability.sizeStyle] ?? ['1024x1024']
+      const effectiveSize = size !== '' && sizeOptions.includes(size) ? size : sizeOptions[0]
+      const refMax = capability.refMax ?? 0
+      const overLimit = refMax === 0 ? picked.length > 0 : picked.length > refMax
+      const canGenerate = current !== null && current.channel.usable === true && !busy && !overLimit
+
+      const togglePick = (id) => setPicked((previous) => (previous.includes(id) ? previous.filter((item) => item !== id) : [...previous, id]))
+
+      const submit = async () => {
+        if (current === null) return
+        setBusy(true)
+        setError('')
+        setStageIndex(0)
+        try {
+          const result = await postJson(API.generate, {
+            channelId: current.channel.id,
+            modelId: current.model.id,
+            prompt,
+            refs: picked.map((id) => ({ assetId: id })),
+            size: effectiveSize,
+            count: Number(count),
+          })
+          setJob(result.job)
+          setJobs((previous) => [result.job, ...previous.filter((item) => item.id !== result.job.id)])
+        } catch (err) {
+          setError(err.message)
+        } finally {
+          setBusy(false)
+        }
+      }
 
       const testChannel = async (channel) => {
         setTests((previous) => ({ ...previous, [channel.id]: { ok: true, message: '测试中…' } }))
@@ -1626,7 +1681,7 @@ window.__ModuleLoader__.load({
         try {
           await deleteJson(`${API.channel}?id=${encodeURIComponent(channel.id)}`)
           setNotice(`已删掉渠道「${channel.name}」`)
-          await reload()
+          await load()
         } catch (err) {
           setError(err.message)
         }
@@ -1653,15 +1708,11 @@ window.__ModuleLoader__.load({
             submitted.push(result.job.id)
           }
           const settled = await waitForJobs(submitted)
-          const succeeded = settled.filter((job) => job.status === 'succeeded')
-          const uniqueFiles = new Set(settled.flatMap((job) => (job.files ?? []).map((file) => `${job.id}/${file.file}`)))
+          const succeeded = settled.filter((item) => item.status === 'succeeded')
+          const uniqueFiles = new Set(settled.flatMap((item) => (item.files ?? []).map((file) => `${item.id}/${file.file}`)))
           const ok = settled.length === 10 && succeeded.length === 10 && uniqueFiles.size === 10
-          setNotice(
-            `mock 压测：${settled.length} 个任务，成功 ${succeeded.length} 个，独立文件 ${uniqueFiles.size} 个 → ${
-              ok ? '0 次覆盖、0 次串号' : '有异常，看下面的任务列表'
-            }`,
-          )
-          await reload()
+          setNotice(`mock 压测：${settled.length} 个任务，成功 ${succeeded.length} 个，独立文件 ${uniqueFiles.size} 个 → ${ok ? '0 次覆盖、0 次串号' : '有异常，看下面列表'}`)
+          await load()
         } catch (err) {
           setError(err.message)
         } finally {
@@ -1669,8 +1720,55 @@ window.__ModuleLoader__.load({
         }
       }
 
+      /** 舞台内容：有图看大图，没图给占位，失败给人话。 */
+      const renderStage = () => {
+        if (job === null) {
+          return h('div', { style: { ...styles.empty, width: '100%', minHeight: '260px', display: 'flex', alignItems: 'center', justifyContent: 'center' } }, '还没有出图：在右边写好提示词 / 选参考图，点「出图」')
+        }
+        const files = job.files ?? []
+        if (files.length > 0) {
+          const file = files[Math.min(stageIndex, files.length - 1)]
+          return h(
+            'div',
+            { style: { width: '100%', height: '100%', display: 'flex', flexDirection: 'column', gap: '10px', minHeight: 0 } },
+            h(
+              'div',
+              { style: { flex: '1 1 auto', minHeight: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' } },
+              h('img', {
+                src: file.url,
+                alt: file.file,
+                style: { maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', borderRadius: colors.radiusMd, border: `1px solid ${colors.border}`, background: colors.layer2 },
+              }),
+            ),
+            h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: '8px', flex: 'none', flexWrap: 'wrap' } },
+              files.length > 1
+                ? files.map((item, index) =>
+                    h('button', {
+                      key: item.file,
+                      type: 'button',
+                      style: index === stageIndex ? styles.buttonSmallPrimary : styles.buttonSmall,
+                      onClick: () => setStageIndex(index),
+                    }, `${index + 1}/${files.length}`),
+                  )
+                : h('span', { style: styles.small }, `${file.width ?? '?'} × ${file.height ?? '?'} · ${Math.round((job.durationMs ?? 0) / 1000)} 秒`),
+              h('a', { href: file.url, target: '_blank', rel: 'noreferrer', style: { ...styles.buttonSmall, textDecoration: 'none', color: colors.primary } }, '打开原图'),
+            ),
+          )
+        }
+        return h(
+          'div',
+          { style: { ...styles.empty, width: '100%', display: 'flex', flexDirection: 'column', gap: '6px', alignItems: 'center', justifyContent: 'center', minHeight: '220px' } },
+          h('span', { style: styles.pill('err') }, job.error?.kind ?? '失败'),
+          h('span', { style: { fontSize: '13px' } }, job.error?.message ?? '出图失败'),
+          job.error?.suggestion ? h('span', { style: styles.small }, `建议：${job.error.suggestion}`) : null,
+          h('span', { style: styles.small }, `尝试 ${(job.attempts ?? []).length} 次`),
+        )
+      }
+
       if (snapshot === null) {
-        return h('div', { style: styles.body }, h('div', { style: styles.empty }, '正在读取渠道…'))
+        return h('div', { style: styles.body }, h('div', { style: styles.empty }, error === '' ? '正在读取渠道…' : error))
       }
 
       return h(
@@ -1682,139 +1780,229 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { style: { display: 'flex', alignItems: 'baseline', gap: '10px', minWidth: 0 } },
-            h('h2', { style: styles.title }, '渠道'),
-            h('span', { style: styles.subtitle }, `${snapshot.channels.length} 个平台 · 并发 ${snapshot.concurrency} · 只有 timeout / upstream 重试 1 次`),
+            h('h2', { style: styles.title }, '生图'),
+            h('span', { style: styles.subtitle }, current === null ? '还没有可用渠道' : `${current.channel.name} / ${current.model.id} · 并发 ${snapshot.concurrency}`),
           ),
           h(
             'div',
             { style: { marginLeft: 'auto', display: 'flex', gap: '8px' } },
-            h('button', { type: 'button', style: styles.buttonPrimary, onClick: () => setEditing({ channel: null }) }, '＋ 新增平台'),
-            h('button', { type: 'button', style: styles.button, disabled: busy, onClick: runMockStress }, busy ? '压测中…' : '跑 mock 验收'),
-            h('button', { type: 'button', style: styles.button, onClick: () => void reload() }, '刷新'),
+            h('button', { type: 'button', style: styles.button, onClick: () => setSettingsOpen(true) }, '渠道设置'),
+            h('button', { type: 'button', style: styles.button, onClick: () => void load() }, '刷新'),
           ),
         ),
         notice === '' ? null : h('div', { style: styles.banner('info') }, notice),
         error === '' ? null : h('div', { style: styles.banner('error') }, error),
         h(
           'div',
-          { style: { ...styles.body, display: 'flex', flexDirection: 'column', gap: '22px', paddingBottom: '16px' } },
-          snapshot.channels.map((channel) => {
-            const test = tests[channel.id]
-            return h(
-              'div',
-              { key: channel.id, style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
-              h(
-                'div',
-                { style: { ...styles.groupHead, flexWrap: 'wrap' } },
-                h('span', { style: styles.groupTitle }, channel.name),
-                channel.isMock
-                  ? h('span', { style: styles.pill('mute') }, '不联网 · 不花钱')
-                  : h('span', { style: styles.small }, channel.endpoint),
-                channel.isMock ? null : h('span', { style: { ...styles.capChip, fontFamily: 'ui-monospace, Consolas, monospace' } }, channel.keyMasked || '未配置密钥'),
-                channel.enabled === false ? h('span', { style: styles.pill('mute') }, '已停用') : null,
-                test === undefined ? null : h('span', { style: styles.pill(test.ok ? 'ok' : 'err') }, test.ok ? '已连通' : test.kind ?? '连不通'),
-                h(
-                  'div',
-                  { style: { marginLeft: 'auto', display: 'flex', gap: '8px' } },
-                  h('button', { type: 'button', style: styles.buttonSmall, onClick: () => void testChannel(channel) }, '测试连通性'),
-                  channel.isMock ? null : h('button', { type: 'button', style: styles.buttonSmall, onClick: () => setEditing({ channel }) }, '编辑'),
-                  channel.isMock ? null : h('button', { type: 'button', style: styles.buttonDanger, onClick: () => void removeChannel(channel) }, '删除'),
-                ),
-              ),
-              test === undefined
-                ? null
-                : h(
-                    'div',
-                    { style: { ...styles.banner(test.ok ? 'info' : 'error'), margin: 0 } },
-                    `${test.message}${test.suggestion ? `（${test.suggestion}）` : ''}`,
-                  ),
-              h(
-                'div',
-                { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: '12px' } },
-                channel.models.map((model) =>
-                  h(ChannelCard, {
-                    key: `${channel.id}:${model.id}`,
-                    channel,
-                    model,
-                    onTry: (targetChannel, targetModel) => setTrying({ channel: targetChannel, model: targetModel }),
-                  }),
-                ),
-              ),
-            )
-          }),
+          { style: { display: 'flex', flex: '1 1 auto', minHeight: 0 } },
           h(
             'div',
-            { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
+            { style: { flex: '1 1 auto', minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', gap: '10px', padding: '0 18px 16px' } },
+            job === null
+              ? null
+              : h(
+                  'div',
+                  { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', flex: 'none' } },
+                  h('span', { style: styles.pill(isJobActive(job) ? 'mute' : job.status === 'succeeded' ? 'ok' : 'err') }, isJobActive(job) ? '进行中' : job.status === 'succeeded' ? '成功' : job.error?.kind ?? '失败'),
+                  h('span', { style: styles.small }, jobStatusText(job)),
+                  (job.notes ?? []).map((note, index) => h('span', { key: index, style: styles.small }, `· ${note}`)),
+                ),
+            h('div', { style: { flex: '1 1 auto', minHeight: 0, display: 'flex' } }, renderStage()),
+          ),
+          h(
+            'div',
+            {
+              style: {
+                width: '340px',
+                flex: 'none',
+                borderLeft: `1px solid ${colors.border}`,
+                padding: '0 16px 16px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px',
+                overflow: 'auto',
+              },
+            },
             h(
               'div',
-              { style: styles.groupHead },
-              h('span', { style: styles.groupTitle }, '最近的出图'),
-              h('span', { style: styles.groupCount }, `${jobs.length} 条`),
+              { style: styles.field },
+              h('label', { style: styles.fieldLabel }, '模型'),
+              h(
+                'select',
+                {
+                  style: styles.input,
+                  value: current?.key ?? '',
+                  onChange: (event) => setSelectedKey(event.target.value),
+                },
+                options.map((option) => h('option', { key: option.key, value: option.key }, `${option.channel.name} / ${option.model.id}`)),
+              ),
+              current === null || current.channel.usable ? null : h('span', { style: { ...styles.small, color: colors.error } }, '这个渠道还没配密钥：去「渠道设置」填 key'),
             ),
-            jobs.length === 0
-              ? h('div', { style: styles.empty }, '还没有出过图：点任意模型的「试出图」试试')
-              : jobs.map((job) =>
-                  h(
+            h(
+              'div',
+              { style: styles.capChips },
+              capabilityChips(capability).map((chip) => h('span', { key: chip, style: styles.capChip }, chip)),
+            ),
+            h(
+              'div',
+              { style: styles.field },
+              h('label', { style: styles.fieldLabel }, '提示词'),
+              h('textarea', {
+                style: { ...styles.input, minHeight: '84px', resize: 'vertical' },
+                value: prompt,
+                placeholder: '例如：把这张商品图穿到模特身上，脸和姿势保持不变，秋季街头自然光',
+                onChange: (event) => setPrompt(event.target.value),
+              }),
+            ),
+            h(
+              'div',
+              { style: { display: 'flex', gap: '8px', alignItems: 'flex-end' } },
+              h('div', { style: { ...styles.field, flex: '1 1 auto' } },
+                h('label', { style: styles.fieldLabel }, '尺寸'),
+                h('select', { style: styles.input, value: effectiveSize, onChange: (event) => setSize(event.target.value) }, sizeOptions.map((option) => h('option', { key: option, value: option }, option))),
+              ),
+              h('div', { style: { ...styles.field, width: '86px', flex: 'none' } },
+                h('label', { style: styles.fieldLabel }, '张数'),
+                h('input', {
+                  style: styles.input,
+                  type: 'number',
+                  min: 1,
+                  max: capability.maxCount ?? 1,
+                  value: count,
+                  onChange: (event) => setCount(event.target.value),
+                }),
+              ),
+            ),
+            h(
+              'div',
+              { style: styles.field },
+              h('label', { style: styles.fieldLabel }, `参考图 ${picked.length}/${refMax}`),
+              assets.length === 0
+                ? h('div', { style: styles.empty }, '图库还没有素材：先去「图库」导几张')
+                : h(
                     'div',
-                    { key: job.id, style: { display: 'flex', alignItems: 'flex-start', gap: '12px', padding: '10px 0', borderBottom: `1px solid ${colors.border}` } },
-                    h(
-                      'div',
-                      { style: { flex: '1 1 auto', minWidth: 0, display: 'flex', flexDirection: 'column', gap: '3px' } },
-                      h('span', { style: styles.rowName }, `${job.channelName} / ${job.modelId}${job.prompt ? ` · ${job.prompt.slice(0, 40)}` : ''}`),
-                      h('span', { style: styles.small }, jobStatusText(job)),
-                      (job.notes ?? []).map((note, index) => h('span', { key: index, style: styles.small }, `· ${note}`)),
-                      job.status === 'failed' && job.error?.suggestion
-                        ? h('span', { style: styles.small }, `建议：${job.error.suggestion}（尝试 ${(job.attempts ?? []).length} 次）`)
-                        : null,
+                    { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, 64px)', gap: '6px', maxHeight: '168px', overflow: 'auto' } },
+                    assets.slice(0, 40).map((asset) =>
+                      h(
+                        'div',
+                        { key: asset.id, style: picked.includes(asset.id) ? { ...styles.refPick, width: '64px' } : { ...styles.refPick, width: '64px' }, onClick: () => togglePick(asset.id) },
+                        h('img', { src: `${API.assetFile}?id=${encodeURIComponent(asset.id)}&which=thumb`, alt: asset.fileName ?? asset.id, style: styles.refPickImage }),
+                      ),
                     ),
+                  ),
+              overLimit ? h('span', { style: { ...styles.small, color: colors.error } }, refMax === 0 ? '这个模型只能文生图，不能给参考图' : `这个模型最多 ${refMax} 张参考图，先去掉几张`) : null,
+            ),
+            h(
+              'button',
+              { type: 'button', style: { ...styles.buttonPrimary, width: '100%', padding: '8px 12px' }, disabled: !canGenerate, onClick: () => void submit() },
+              busy ? '提交中…' : '出图',
+            ),
+            h('div', { style: styles.groupHead }, h('span', { style: { fontSize: '12px', fontWeight: 600 } }, '最近的出图'), h('span', { style: styles.groupCount }, `${jobs.length} 条`)),
+            jobs.length === 0
+              ? h('div', { style: styles.empty }, '还没有出过图')
+              : h(
+                  'div',
+                  { style: { display: 'flex', flexDirection: 'column', gap: '6px' } },
+                  jobs.slice(0, 12).map((item) =>
                     h(
                       'div',
-                      { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', flex: 'none' } },
-                      h('span', { style: styles.pill(job.status === 'succeeded' ? 'ok' : job.status === 'failed' ? 'err' : 'mute') }, job.status === 'succeeded' ? '成功' : job.status === 'failed' ? job.error?.kind ?? '失败' : job.status),
-                      (job.files ?? []).map((file) =>
-                        h('a', { key: file.file, href: file.url, target: '_blank', rel: 'noreferrer' },
-                          h('img', { src: file.url, alt: file.file, style: { width: '44px', height: '44px', objectFit: 'cover', borderRadius: colors.radiusSm, border: `1px solid ${colors.border}` } }),
-                        ),
+                      {
+                        key: item.id,
+                        style: { display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', padding: '2px 0' },
+                        onClick: () => {
+                          setJob(item)
+                          setStageIndex(0)
+                        },
+                      },
+                      item.files && item.files.length > 0
+                        ? h('img', { src: item.files[0].url, alt: item.modelId, style: { width: '34px', height: '34px', objectFit: 'cover', borderRadius: colors.radiusSm, border: `1px solid ${colors.border}` } })
+                        : h('div', { style: { width: '34px', height: '34px', borderRadius: colors.radiusSm, border: `1px dashed ${colors.border2}` } }),
+                      h('div', { style: { minWidth: 0, display: 'flex', flexDirection: 'column' } },
+                        h('span', { style: { ...styles.small, color: colors.primary, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, `${item.modelId}${item.prompt ? ` · ${item.prompt.slice(0, 18)}` : ''}`),
+                        h('span', { style: styles.small }, item.status === 'succeeded' ? '成功' : item.error?.kind ?? item.status),
                       ),
                     ),
                   ),
                 ),
           ),
         ),
-        h(
-          'div',
-          { style: styles.footerBar },
-          h('span', {}, '密钥只存本机 channels.json（0600），界面只显示脱敏值'),
-          h('span', {}, 'auth / quota / unsupported / policy 不重试 · timeout / upstream 重试 1 次'),
-        ),
-        editing === null ? null : h(ChannelFormDrawer, {
-          channel: editing.channel,
-          snapshot,
-          onClose: () => setEditing(null),
-          onSaved: async (message) => {
-            setNotice(message)
-            setEditing(null)
-            await reload()
-          },
-        }),
-        trying === null
-          ? null
-          : h(TryGenerateDrawer, {
-              channel: trying.channel,
-              model: trying.model,
+        h('div', { style: styles.footerBar }, h('span', {}, '参考图来自图库'), h('span', {}, 'auth / quota / unsupported / policy 不重试 · timeout / upstream 重试 1 次')),
+        settingsOpen
+          ? h(ChannelSettingsDrawer, {
               snapshot,
-              onClose: () => {
-                setTrying(null)
-                void reload()
+              tests,
+              busy,
+              onClose: () => setSettingsOpen(false),
+              onTest: testChannel,
+              onRemove: removeChannel,
+              onEdit: (channel) => setEditing({ channel }),
+              onNew: () => setEditing({ channel: null }),
+              onStress: runMockStress,
+              onSaved: async (message) => {
+                setNotice(message)
+                setEditing(null)
+                await load()
+              },
+            })
+          : null,
+        editing === undefined || editing === null
+          ? null
+          : h(ChannelFormDrawer, {
+              channel: editing.channel,
+              snapshot,
+              onClose: () => setEditing(null),
+              onSaved: async (message) => {
+                setNotice(message)
+                setEditing(null)
+                await load()
               },
             }),
       )
     }
 
     /**
-     * 新增 / 编辑渠道的抽屉。
-     * @param {{ channel: any, snapshot: any, onClose: () => void, onSaved: (message: string) => Promise<void> }} props
+     * 渠道设置抽屉：渠道列表 + 新增 / 编辑 / 删除 / 连通性测试 / mock 压测。
+     * @param {any} props
      */
+    function ChannelSettingsDrawer(props) {
+      return h(
+        'div',
+        { style: styles.drawer },
+        h(
+          'div',
+          { style: styles.drawerHead },
+          h('span', { style: { fontSize: '14px', fontWeight: 650 } }, '渠道设置'),
+          h('button', { type: 'button', style: { ...styles.buttonSmall, marginLeft: 'auto' }, onClick: props.onClose }, '关闭'),
+        ),
+        h(
+          'div',
+          { style: styles.drawerBody },
+          h('div', { style: { ...styles.banner('info'), margin: 0 } }, '密钥只存本机 channels.json（权限 0600），界面只显示脱敏值。'),
+          props.snapshot.channels.map((channel) =>
+            h(ChannelRow, {
+              key: channel.id,
+              channel,
+              test: props.tests[channel.id],
+              onTest: props.onTest,
+              onEdit: props.onEdit,
+              onRemove: props.onRemove,
+            }),
+          ),
+        ),
+        h(
+          'div',
+          { style: styles.drawerFoot },
+          h(
+            'span',
+            { style: { display: 'flex', gap: '8px' } },
+            h('button', { type: 'button', style: styles.buttonSmall, disabled: props.busy, onClick: props.onStress }, props.busy ? '压测中…' : '跑 mock 验收'),
+            h('button', { type: 'button', style: styles.buttonSmallPrimary, onClick: props.onNew }, '＋ 新增平台'),
+          ),
+          h('span', { style: styles.small }, '跑不通先点「测试连通性」——只调 /models'),
+        ),
+      )
+    }
+
     function ChannelFormDrawer(props) {
       const isNew = props.channel === null
       const defaults = props.snapshot.familyDefaults ?? {}
@@ -2029,213 +2217,6 @@ window.__ModuleLoader__.load({
         ),
       )
     }
-
-    /**
-     * 试出图抽屉：选参考图（从图库）、填提示词、出图、看结果。
-     * @param {{ channel: any, model: any, snapshot: any, onClose: () => void }} props
-     */
-    function TryGenerateDrawer(props) {
-      const capability = props.model.capability ?? {}
-      const sizeOptions = (props.snapshot.sizeOptions ?? {})[capability.sizeStyle] ?? ['1024x1024']
-      const [assets, setAssets] = useState(null)
-      const [picked, setPicked] = useState([])
-      const [prompt, setPrompt] = useState('')
-      const [size, setSize] = useState(sizeOptions[0])
-      const [count, setCount] = useState(1)
-      const [job, setJob] = useState(null)
-      const [error, setError] = useState('')
-      const [submitting, setSubmitting] = useState(false)
-
-      useEffect(() => {
-        let alive = true
-        requestJson(API.assets)
-          .then((data) => {
-            if (alive) setAssets(data.assets ?? [])
-          })
-          .catch(() => {
-            if (alive) setAssets([])
-          })
-        return () => {
-          alive = false
-        }
-      }, [])
-
-      useEffect(() => {
-        if (!isJobActive(job)) return undefined
-        const timer = setTimeout(async () => {
-          try {
-            const data = await requestJson(`${API.generate}?id=${encodeURIComponent(job.id)}`)
-            setJob(data.job)
-          } catch {
-            /* 下一次再试 */
-          }
-        }, 1200)
-        return () => clearTimeout(timer)
-      }, [job])
-
-      const refMax = capability.refMax ?? 0
-      const overLimit = refMax === 0 ? picked.length > 0 : picked.length > refMax
-      const limitHint =
-        refMax === 0
-          ? '这个模型只能文生图：不能给参考图'
-          : `这个模型一次最多 ${refMax} 张参考图${capability.multiRef ? '' : '（不支持多图，只能 1 张）'}`
-
-      const togglePick = (id) => {
-        setPicked((previous) => (previous.includes(id) ? previous.filter((item) => item !== id) : [...previous, id]))
-      }
-
-      const submit = async () => {
-        setSubmitting(true)
-        setError('')
-        try {
-          const result = await postJson(API.generate, {
-            channelId: props.channel.id,
-            modelId: props.model.id,
-            prompt,
-            refs: picked.map((id) => ({ assetId: id })),
-            size,
-            count: Number(count),
-          })
-          setJob(result.job)
-        } catch (err) {
-          setError(err.message)
-        } finally {
-          setSubmitting(false)
-        }
-      }
-
-      return h(
-        'div',
-        { style: styles.drawer },
-        h(
-          'div',
-          { style: styles.drawerHead },
-          h('span', { style: { fontSize: '14px', fontWeight: 650 } }, `试出图 · ${props.model.id}`),
-          h('span', { style: styles.small }, props.channel.name),
-          h('button', { type: 'button', style: { ...styles.buttonSmall, marginLeft: 'auto' }, onClick: props.onClose }, '关闭'),
-        ),
-        h(
-          'div',
-          { style: styles.drawerBody },
-          h(
-            'div',
-            { style: styles.capChips },
-            capabilityChips(capability).map((chip) => h('span', { key: chip, style: styles.capChip }, chip)),
-          ),
-          h('div', { style: { ...styles.banner('info'), margin: 0 } }, limitHint),
-          error === '' ? null : h('div', { style: { ...styles.banner('error'), margin: 0 } }, error),
-          h('div', { style: styles.field },
-            h('label', { style: styles.fieldLabel }, '提示词'),
-            h('textarea', {
-              style: { ...styles.input, minHeight: '64px', resize: 'vertical' },
-              value: prompt,
-              placeholder: '例如：把这张商品图穿到模特身上，保持脸和姿势不变',
-              onChange: (event) => setPrompt(event.target.value),
-            }),
-            h(
-              'div',
-              { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' } },
-              h('span', { style: styles.small }, '尺寸'),
-              h(
-                'select',
-                { style: styles.input, value: size, onChange: (event) => setSize(event.target.value) },
-                sizeOptions.map((option) => h('option', { key: option, value: option }, option)),
-              ),
-              h('span', { style: styles.small }, '张数'),
-              h('input', {
-                style: { ...styles.input, width: '64px', minWidth: '0' },
-                type: 'number',
-                min: 1,
-                max: capability.maxCount ?? 1,
-                value: count,
-                onChange: (event) => setCount(event.target.value),
-              }),
-              h('span', { style: styles.small }, `（最多 ${capability.maxCount ?? 1} 张）`),
-            ),
-          ),
-          h('div', { style: { ...styles.groupHead, marginTop: '12px' } },
-            h('span', { style: styles.groupTitle }, '参考图'),
-            h('span', { style: styles.small }, `已选 ${picked.length} 张`),
-          ),
-          assets === null
-            ? h('div', { style: styles.empty }, '正在读图库…')
-            : assets.length === 0
-              ? h('div', { style: styles.empty }, '图库里还没有素材：先去「图库」页签导几张图')
-              : h(
-                  'div',
-                  { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, 88px)', gap: '8px' } },
-                  assets.slice(0, 24).map((asset) =>
-                    h(
-                      'div',
-                      {
-                        key: asset.id,
-                        style: picked.includes(asset.id) ? styles.refPickOn : styles.refPick,
-                        onClick: () => togglePick(asset.id),
-                      },
-                      h('img', {
-                        src: `${API.assetFile}?id=${encodeURIComponent(asset.id)}&which=thumb`,
-                        alt: asset.fileName ?? asset.id,
-                        style: styles.refPickImage,
-                      }),
-                      h('div', { style: { padding: '4px 6px', borderTop: `1px solid ${colors.border}` } }, h('div', { style: styles.small }, asset.slot)),
-                    ),
-                  ),
-                ),
-          overLimit ? h('div', { style: { ...styles.banner('error'), margin: 0 } }, limitHint) : null,
-          h(
-            'div',
-            { style: { display: 'flex', gap: '8px', alignItems: 'center' } },
-            h(
-              'button',
-              {
-                type: 'button',
-                style: styles.buttonPrimary,
-                disabled: submitting || overLimit || props.channel.usable !== true,
-                onClick: () => void submit(),
-              },
-              submitting ? '提交中…' : '出图',
-            ),
-            props.channel.usable === true ? null : h('span', { style: styles.small }, '这个渠道还没配密钥，先编辑渠道填 key'),
-          ),
-          job === null
-            ? null
-            : h(
-                'div',
-                { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
-                h(
-                  'div',
-                  { style: { ...styles.banner(job.status === 'succeeded' || isJobActive(job) ? 'info' : 'error'), margin: 0 } },
-                  h('span', { style: styles.pill(isJobActive(job) ? 'mute' : job.status === 'succeeded' ? 'ok' : 'err') }, job.status === 'succeeded' ? '成功' : isJobActive(job) ? '进行中' : job.error?.kind ?? '失败'),
-                  ' ',
-                  jobStatusText(job),
-                ),
-                (job.notes ?? []).map((note, index) => h('div', { key: index, style: styles.small }, `· ${note}`)),
-                job.status === 'failed' && job.error?.suggestion
-                  ? h('div', { style: styles.small }, `建议：${job.error.suggestion}（共尝试 ${(job.attempts ?? []).length} 次）`)
-                  : null,
-                job.status === 'failed' && job.error?.detail
-                  ? h('div', { style: styles.small }, `上游原文：${String(job.error.detail).slice(0, 200)}`)
-                  : null,
-                h(
-                  'div',
-                  { style: { display: 'flex', flexWrap: 'wrap', gap: '10px' } },
-                  (job.files ?? []).map((file) =>
-                    h('a', { key: file.file, href: file.url, target: '_blank', rel: 'noreferrer', title: '打开原图' },
-                      h('img', { src: file.url, alt: file.file, style: styles.resultImage }),
-                    ),
-                  ),
-                ),
-              ),
-        ),
-        h(
-          'div',
-          { style: styles.drawerFoot },
-          h('span', { style: styles.small }, 'auth / quota / unsupported / policy 不重试'),
-          h('span', { style: styles.small }, 'timeout / upstream 重试 1 次'),
-        ),
-      )
-    }
-
     return {
       inject: ['slots'],
       PANEL_KEY,
@@ -2256,11 +2237,13 @@ window.__ModuleLoader__.load({
         FALLBACK_POLICY,
         jobStatusText,
         isJobActive,
+        capabilityChips,
+        modelOptions,
         StudioPanel,
-        ChannelPanel,
-        ChannelCard,
+        GeneratePanel,
+        ChannelSettingsDrawer,
+        ChannelRow,
         ChannelFormDrawer,
-        TryGenerateDrawer,
       },
     }
   },

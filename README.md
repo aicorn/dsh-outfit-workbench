@@ -18,7 +18,7 @@
 
 ```sh
 pnpm install          # 零运行时依赖；首次需要（pnpm 会自动补）
-pnpm test             # 领域 / 存储 / 种子 / 插件加载 / 图库 / 图库路由 / 客户端算法 / 渠道领域 / 适配器 / 队列 / 渠道与出图路由 十一组测试
+pnpm test             # 十一组测试（领域 / 存储 / 种子 / 插件 / 图库 / 图库路由 / 客户端算法 / 渠道领域 / 适配器 / 队列 / 渠道与出图路由）；串行跑，避开 Windows 下并行文件 IO 抖动
 node scripts/seed.mjs            # 灌种子：12 条占位素材 + 2 个假生成记录（一成一败）
 node scripts/seed.mjs --clean    # 清数据：删掉 data/index.json 与 data/assets/
 ```

@@ -174,7 +174,7 @@ test('plugin: 渠道页签的组件能在假 React 里渲染出来（不崩、�
       if (id === 'react') return React
       throw new Error(`客户端不该 require 其他模块：${id}`)
     })
-    const { StudioPanel, ChannelCard, ChannelFormDrawer, TryGenerateDrawer, jobStatusText, isJobActive } = moduleReturn.__internals
+    const { StudioPanel, GeneratePanel, ChannelSettingsDrawer, ChannelRow, ChannelFormDrawer, capabilityChips, modelOptions, jobStatusText, isJobActive } = moduleReturn.__internals
 
     /** 渲染出来的文本节点（用来断言文案真的出现了）。 */
     const texts = []
@@ -246,11 +246,28 @@ test('plugin: 渠道页签的组件能在假 React 里渲染出来（不崩、�
     }
 
     render(React.createElement(StudioPanel))
-    assert.ok(texts.includes('图库') && texts.includes('渠道'), '顶部两个页签要都在')
+    assert.ok(texts.includes('图库') && texts.includes('生图'), '顶部两个页签要都在')
 
-    render(React.createElement(ChannelCard, { channel: snapshot.channels[1], model: snapshot.channels[1].models[0], onTry: () => {} }))
-    assert.ok(texts.includes('试出图'))
-    assert.ok(texts.some((text) => text.includes('参考图 ≤5')))
+    // 生图主窗：有渠道快照时，舞台占位 + 右侧控制栏都在（含「出图」按钮与参考图上限提示）
+    render(React.createElement(GeneratePanel, { initialSnapshot: snapshot }))
+    assert.ok(texts.includes('出图'), '主窗要有出图按钮')
+    assert.ok(texts.some((text) => text.includes('还没有出图')), '没出过图时舞台要给占位')
+    assert.ok(texts.some((text) => text.includes('参考图 0/5')), '参考图上限要写在标签上')
+
+    render(React.createElement(ChannelSettingsDrawer, {
+      snapshot,
+      tests: {},
+      busy: false,
+      onClose: () => {},
+      onTest: () => {},
+      onEdit: () => {},
+      onRemove: () => {},
+      onNew: () => {},
+      onStress: () => {},
+    }))
+    assert.ok(texts.includes('渠道设置'))
+    assert.ok(texts.some((text) => text.includes('sk-****mnop')), '渠道设置里要显示脱敏密钥')
+    assert.ok(texts.includes('测试连通性'))
 
     render(React.createElement(ChannelFormDrawer, { channel: null, snapshot, onClose: () => {}, onSaved: async () => {} }))
     assert.ok(texts.includes('新增平台'))
@@ -259,9 +276,21 @@ test('plugin: 渠道页签的组件能在假 React 里渲染出来（不崩、�
     render(React.createElement(ChannelFormDrawer, { channel: snapshot.channels[1], snapshot, onClose: () => {}, onSaved: async () => {} }))
     assert.ok(texts.some((text) => text.includes('sk-****mnop')), '编辑抽屉要显示脱敏密钥')
 
-    render(React.createElement(TryGenerateDrawer, { channel: snapshot.channels[1], model: snapshot.channels[1].models[0], snapshot, onClose: () => {} }))
-    assert.ok(texts.includes('出图'))
-    assert.ok(texts.some((text) => text.includes('最多 5 张参考图')), '要明说这个模型的参考图上限')
+    render(React.createElement(ChannelRow, { channel: snapshot.channels[1], test: { ok: false, kind: 'auth', message: '密钥不对或没权限', suggestion: '核对 key' }, onTest: () => {}, onEdit: () => {}, onRemove: () => {} }))
+    assert.ok(texts.includes('auth'), '连通失败要显示分类')
+
+    assert.deepEqual(capabilityChips({ text2img: true, multiRef: true, refMax: 5, mask: true, sizeStyle: 'tier', maxCount: 4 }), [
+      '文生图',
+      '参考图 ≤5',
+      '多图',
+      'mask',
+      '一次 ≤4',
+      '尺寸：档位',
+    ])
+    assert.deepEqual(
+      modelOptions(snapshot).map((option) => option.key),
+      ['channel-mock::mock-ok', 'channel-mock::mock-ref1', 'channel-real::gpt-image-2.6'],
+    )
 
     assert.ok(jobStatusText({ status: 'succeeded', files: [{}], durationMs: 1200 }).includes('成功'))
     assert.ok(jobStatusText({ status: 'failed', error: { kind: 'quota', message: '额度不足' }, attempts: [{}] }).includes('quota'))

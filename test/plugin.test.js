@@ -148,3 +148,159 @@ test('plugin: 客户端模块能加载并注册图库面板（T2 起不再是占
 
   delete globalThis.window
 })
+
+test('plugin: 渠道页签的组件能在假 React 里渲染出来（不崩、文案对）', async () => {
+  const clientPath = join(REPO_ROOT, 'src', 'web', 'client.js')
+  /** @type {any} */
+  let captured = null
+  globalThis.window = {
+    __ModuleLoader__: {
+      load(definition) {
+        captured = definition
+      },
+    },
+  }
+  try {
+    await import(`${pathToFileURL(clientPath).href}?t=${Date.now()}`)
+    assert.ok(captured, '模块没有被 __ModuleLoader__ 接住')
+    const React = {
+      createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
+      useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
+      useEffect: () => {},
+      useMemo: (factory) => factory(),
+      useCallback: (fn) => fn,
+    }
+    const moduleReturn = captured.factory((id) => {
+      if (id === 'react') return React
+      throw new Error(`客户端不该 require 其他模块：${id}`)
+    })
+    const { StudioPanel, GeneratePanel, ChannelSettingsDrawer, ChannelRow, ChannelFormDrawer, capabilityChips, modelOptions, jobStatusText, isJobActive } = moduleReturn.__internals
+
+    /** 渲染出来的文本节点（用来断言文案真的出现了）。 */
+    const texts = []
+    /**
+     * 递归「渲染」：函数组件直接调用，字符串继续下钻。
+     * @param {any} node
+     */
+    const render = (node) => {
+      if (node === null || node === undefined || node === true || node === false) return
+      if (Array.isArray(node)) {
+        for (const child of node) render(child)
+        return
+      }
+      if (typeof node !== 'object') {
+        texts.push(String(node))
+        return
+      }
+      if (typeof node.type === 'function') {
+        render(node.type({ ...node.props, children: node.children }))
+        return
+      }
+      for (const child of node.children) render(child)
+    }
+
+    const capability = { text2img: true, multiRef: true, refMax: 5, mask: true, sizeStyle: 'tier', maxCount: 4 }
+    const snapshot = {
+      channels: [
+        {
+          id: 'channel-mock',
+          name: '内置 mock',
+          endpoint: 'mock://no-network',
+          keyMasked: '',
+          hasKey: true,
+          isMock: true,
+          enabled: true,
+          usable: true,
+          models: [
+            { id: 'mock-ok', family: 'mock', capability, capabilityNote: '文生图 · 参考图 ≤5 · 多图 · mask · 一次 ≤4 张' },
+            {
+              id: 'mock-ref1',
+              family: 'mock',
+              capability: { text2img: true, multiRef: false, refMax: 1, mask: false, sizeStyle: 'tier', maxCount: 1 },
+              capabilityNote: '文生图 · 参考图 ≤1 · 一次 ≤1 张',
+            },
+          ],
+        },
+        {
+          id: 'channel-real',
+          name: '我的代理',
+          endpoint: 'https://api.example.com/v1',
+          keyMasked: 'sk-****mnop',
+          hasKey: true,
+          isMock: false,
+          enabled: true,
+          usable: true,
+          models: [{ id: 'gpt-image-2.6', family: 'openai-images', capability, capabilityNote: '文生图 · 参考图 ≤5 · 多图 · mask' }],
+        },
+      ],
+      families: [
+        { id: 'openai-images', label: 'OpenAI Images' },
+        { id: 'seedream', label: 'Seedream' },
+      ],
+      familyDefaults: { 'openai-images': capability, seedream: { ...capability, refMax: 4, mask: false, sizeStyle: 'wh_px' } },
+      sizeOptions: { tier: ['1024x1024', '1024x1536'], wh_px: ['1024x1024'], ratio: ['1:1', '3:4'] },
+      retryKinds: ['timeout', 'upstream'],
+      retryNote: '只有 timeout / upstream 自动重试 1 次',
+      concurrency: 2,
+      mockChannelId: 'channel-mock',
+    }
+
+    render(React.createElement(StudioPanel))
+    assert.ok(texts.includes('图库') && texts.includes('生图'), '顶部两个页签要都在')
+
+    // 生图主窗：有渠道快照时，舞台占位 + 右侧控制栏都在（含「出图」按钮与参考图上限提示）
+    render(React.createElement(GeneratePanel, { initialSnapshot: snapshot }))
+    assert.ok(texts.includes('出图'), '主窗要有出图按钮')
+    assert.ok(texts.some((text) => text.includes('还没有出图')), '没出过图时舞台要给占位')
+    assert.ok(texts.some((text) => text.includes('已选 0 张')), '参考图要显示已选张数')
+    assert.ok(texts.some((text) => text.includes('上限 5')), '参考图要显示模型上限')
+    for (const slotLabel of ['全身照', '正脸', '上装', '下装', '外套', '环境']) {
+      assert.ok(texts.includes(slotLabel), `参考图要按槽位选：缺「${slotLabel}」`)
+    }
+
+    render(React.createElement(ChannelSettingsDrawer, {
+      snapshot,
+      tests: {},
+      busy: false,
+      onClose: () => {},
+      onTest: () => {},
+      onEdit: () => {},
+      onRemove: () => {},
+      onNew: () => {},
+      onStress: () => {},
+    }))
+    assert.ok(texts.includes('渠道设置'))
+    assert.ok(texts.some((text) => text.includes('sk-****mnop')), '渠道设置里要显示脱敏密钥')
+    assert.ok(texts.includes('测试连通性'))
+
+    render(React.createElement(ChannelFormDrawer, { channel: null, snapshot, onClose: () => {}, onSaved: async () => {} }))
+    assert.ok(texts.includes('新增平台'))
+    assert.ok(texts.includes('模型目录'))
+
+    render(React.createElement(ChannelFormDrawer, { channel: snapshot.channels[1], snapshot, onClose: () => {}, onSaved: async () => {} }))
+    assert.ok(texts.some((text) => text.includes('sk-****mnop')), '编辑抽屉要显示脱敏密钥')
+
+    render(React.createElement(ChannelRow, { channel: snapshot.channels[1], test: { ok: false, kind: 'auth', message: '密钥不对或没权限', suggestion: '核对 key' }, onTest: () => {}, onEdit: () => {}, onRemove: () => {} }))
+    assert.ok(texts.includes('auth'), '连通失败要显示分类')
+
+    assert.deepEqual(capabilityChips({ text2img: true, multiRef: true, refMax: 5, mask: true, sizeStyle: 'tier', maxCount: 4 }), [
+      '文生图',
+      '参考图 ≤5',
+      '多图',
+      'mask',
+      '一次 ≤4',
+      '尺寸：档位',
+    ])
+    assert.deepEqual(
+      modelOptions(snapshot).map((option) => option.key),
+      ['channel-mock::mock-ok', 'channel-mock::mock-ref1', 'channel-real::gpt-image-2.6'],
+    )
+
+    assert.ok(jobStatusText({ status: 'succeeded', files: [{}], durationMs: 1200 }).includes('成功'))
+    assert.ok(jobStatusText({ status: 'failed', error: { kind: 'quota', message: '额度不足' }, attempts: [{}] }).includes('quota'))
+    assert.ok(isJobActive({ status: 'running' }))
+    assert.equal(isJobActive({ status: 'succeeded' }), false)
+  } finally {
+    delete globalThis.window
+  }
+})

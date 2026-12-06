@@ -1,9 +1,11 @@
 /**
  * 穿搭图工作室 · 宿主半（Node 侧）。
  *
- * 职责（T2）：
+ * 职责：
  * - 图库数据接口：素材导入 / 列表 / 改 / 删 / 三档文件读取（`src/routes/assets.js`）；
  * - 标签管理接口：新建 / 改名 / 合并 / 删除（`src/routes/tags.js`）；
+ * - 渠道配置接口：多平台 + 多模型 + 密钥脱敏 + 连通性测试（`src/routes/channels.js`，T3）；
+ * - 出图接口：提交 / 查状态 / 列表 / 同源预览（`src/routes/generate.js`，T3）；
  * - 健康检查：面板状态条与验收都用它确认「插件真的装上了」；
  * - 把领域模型与本地存储出口透出去，供后续卡片（T4 任务中心）复用。
  *
@@ -13,20 +15,36 @@
 import { stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { GenerationQueue } from './providers/queue.js'
 import { makeAssetRoutes } from './routes/assets.js'
+import { makeChannelRoutes } from './routes/channels.js'
+import { makeGenerateRoutes } from './routes/generate.js'
 import { makeTagRoutes } from './routes/tags.js'
+import { openChannels } from './store/channels.js'
 import { openStore } from './store/index.js'
 
 export { openStore, OutfitStore } from './store/index.js'
+export { openChannels, ChannelStore, CHANNELS_FILE, GENERATIONS_DIR } from './store/channels.js'
 export * from './domain/index.js'
 export { makeAssetRoutes, GALLERY_PATH, ASSETS_PATH, ASSET_PATH, ASSET_FILE_PATH, ASSETS_BATCH_PATH } from './routes/assets.js'
 export { makeTagRoutes, TAGS_PATH, TAG_PATH, TAG_MERGE_PATH } from './routes/tags.js'
+export { makeChannelRoutes, CHANNELS_PATH, CHANNEL_PATH, CHANNEL_TEST_PATH } from './routes/channels.js'
+export {
+  makeGenerateRoutes,
+  GENERATE_PATH,
+  GENERATIONS_PATH,
+  GENERATION_FILE_PATH,
+  publicJob,
+  resolveRefs,
+} from './routes/generate.js'
+export { GenerationQueue, concurrencyFromEnv } from './providers/queue.js'
+export { ADAPTERS, adapterFor, familyOptions, generateWithAdapter } from './providers/index.js'
 
 /** 插件名（cordis.patch.yml 里的 id 与 package.json 的 name 之外，宿主日志用这个）。 */
 export const name = 'outfit-studio'
 
 /** 本包版本：与 package.json 的 version 一致。 */
-export const VERSION = '0.2.3'
+export const VERSION = '0.3.4'
 
 /** 健康检查路径。 */
 export const HEALTH_PATH = '/api/outfit/health'
@@ -117,10 +135,59 @@ export function createStoreProvider(options = {}) {
 
 /**
  * 本插件注册的全部路由（apply 与测试共用一份，避免两处漂移）。
- * @param {{ getStore: () => Promise<any> }} deps
+ * @param {{
+ *   getStore: () => Promise<any>,
+ *   getChannels: () => Promise<any>,
+ *   getQueue: () => Promise<any>,
+ * }} deps
  */
 export function createRoutes(deps) {
-  return [{ kind: 'exact', path: HEALTH_PATH, handler: healthHandler }, ...makeAssetRoutes(deps), ...makeTagRoutes(deps)]
+  return [
+    { kind: 'exact', path: HEALTH_PATH, handler: healthHandler },
+    ...makeAssetRoutes(deps),
+    ...makeTagRoutes(deps),
+    ...makeChannelRoutes(deps),
+    ...makeGenerateRoutes(deps),
+  ]
+}
+
+/**
+ * 渠道库只开一次（`channels.json` 里有内存态与写队列，反复 open 会丢状态）。
+ * @param {{ dir?: string }} [options]
+ * @returns {() => Promise<any>}
+ */
+export function createChannelProvider(options = {}) {
+  const dir = options.dir ?? DEFAULT_DATA_DIR
+  /** @type {Promise<any>|null} */
+  let cached = null
+  return async function getChannels() {
+    if (cached === null) cached = openChannels({ dir })
+    return cached
+  }
+}
+
+/**
+ * 出图队列也只开一次（它持有并发窗口与等待者表）。
+ * @param {{ getChannels: () => Promise<any>, concurrency?: number, timeoutMs?: number, fetchImpl?: typeof fetch }} deps
+ * @returns {() => Promise<any>}
+ */
+export function createQueueProvider(deps) {
+  /** @type {Promise<any>|null} */
+  let cached = null
+  return async function getQueue() {
+    if (cached === null) {
+      cached = deps.getChannels().then(
+        (store) =>
+          new GenerationQueue({
+            store,
+            concurrency: deps.concurrency,
+            timeoutMs: deps.timeoutMs,
+            fetchImpl: deps.fetchImpl,
+          }),
+      )
+    }
+    return cached
+  }
 }
 
 /**
@@ -128,7 +195,10 @@ export function createRoutes(deps) {
  * @param {any} ctx cordis 上下文
  */
 export function apply(ctx) {
-  const routes = createRoutes({ getStore: createStoreProvider() })
+  const getStore = createStoreProvider()
+  const getChannels = createChannelProvider()
+  const getQueue = createQueueProvider({ getChannels })
+  const routes = createRoutes({ getStore, getChannels, getQueue })
   ctx.effect(
     () => {
       const disposers = routes.map((route) => ctx.webServer.register(route))
@@ -139,3 +209,7 @@ export function apply(ctx) {
     'outfit-studio: data routes',
   )
 }
+
+
+
+

@@ -58,3 +58,35 @@ export {
   transitionStageRun,
   findStageRun,
 } from './run.js'
+
+export {
+  PROVIDER_FAMILIES,
+  FAMILY_LABELS,
+  FAMILY_CAPABILITY_DEFAULTS,
+  SIZE_STYLES,
+  SIZE_OPTIONS,
+  MOCK_CHANNEL_ID,
+  MOCK_MODELS,
+  normalizeEndpoint,
+  redactKey,
+  describeCapability,
+  normalizeCapability,
+  normalizeModel,
+  createChannel,
+  updateChannelRecord,
+  publicChannel,
+  findModel,
+  mockChannel,
+} from './channel.js'
+
+export {
+  ERROR_KINDS,
+  RETRYABLE_KINDS,
+  KIND_LABELS,
+  KIND_HINTS,
+  GenerationError,
+  classifyFailure,
+  describeFailure,
+  preflight,
+  isPaidChannel,
+} from './generation.js'

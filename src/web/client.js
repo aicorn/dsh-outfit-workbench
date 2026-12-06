@@ -36,6 +36,12 @@ window.__ModuleLoader__.load({
       tags: '/api/outfit/tags',
       tag: '/api/outfit/tag',
       tagMerge: '/api/outfit/tag-merge',
+      channels: '/api/outfit/channels',
+      channel: '/api/outfit/channel',
+      channelTest: '/api/outfit/channel-test',
+      generate: '/api/outfit/generate',
+      generations: '/api/outfit/generations',
+      generationFile: '/api/outfit/generation-file',
     }
 
     /** 筛选条件存这里（面板关掉再打开，条件还在）。 */
@@ -275,13 +281,31 @@ window.__ModuleLoader__.load({
 
     // ─── 样式 ─────────────────────────────────────────────────────────────
 
+    /**
+     * 设计语言沿用 DSH 的 alias tokens（与团团TV / 宿主其它面板同一套，换主题自动跟着变）：
+     * 页面用 bg-base，卡片用 bg-layer-1 + border-l1，输入框 bg-layer-1 + radius-sm，
+     * 主按钮用「反色填充」（label-primary 底 + bg-base 字），状态色走 state-*。
+     */
     const colors = {
       border: 'var(--dsw-alias-border-l1)',
+      border2: 'var(--dsw-alias-border-l2)',
       layer: 'var(--dsw-alias-bg-layer-1)',
+      layer2: 'var(--dsw-alias-bg-layer-2)',
       base: 'var(--dsw-alias-bg-base)',
       primary: 'var(--dsw-alias-label-primary)',
       secondary: 'var(--dsw-alias-label-secondary)',
+      tertiary: 'var(--dsw-alias-label-tertiary)',
+      dimmed: 'var(--dsw-alias-label-dimmed)',
       accent: 'var(--dsw-alias-brand-primary, #3b6ea5)',
+      success: 'var(--dsw-alias-state-success-primary, #4caf7d)',
+      error: 'var(--dsw-alias-state-error-primary, #e5625e)',
+      warn: 'var(--dsw-alias-state-warn-primary, #e0a342)',
+      hover: 'var(--dsw-alias-interactive-bg-hover, rgba(255,255,255,.05))',
+      radiusSm: 'var(--dsw-radius-sm, 6px)',
+      radiusMd: 'var(--dsw-radius-md, 10px)',
+      radiusLg: 'var(--dsw-radius-lg, 14px)',
+      shadow1: 'var(--dsw-shadow-lv1, 0 1px 2px rgba(0,0,0,.24))',
+      shadow3: 'var(--dsw-shadow-lv3, 0 16px 44px rgba(0,0,0,.42))',
     }
 
     const styles = {
@@ -301,37 +325,92 @@ window.__ModuleLoader__.load({
         display: 'flex',
         flexWrap: 'wrap',
         alignItems: 'center',
-        gap: '8px',
-        padding: '12px 16px',
+        gap: '10px',
+        padding: '14px 18px 10px',
+      },
+      title: { margin: 0, fontSize: '15px', fontWeight: 650, marginRight: '2px' },
+      subtitle: { fontSize: '12px', color: colors.tertiary },
+      /** 页签条：下划线式（沿用团团TV 的分段导航语言，不用药丸）。 */
+      tabStrip: {
+        display: 'flex',
+        alignItems: 'stretch',
+        gap: '22px',
+        padding: '0 18px',
         borderBottom: `1px solid ${colors.border}`,
       },
-      title: { margin: 0, fontSize: '15px', fontWeight: 600, marginRight: '4px' },
-      subtitle: { fontSize: '12px', color: colors.secondary },
+      tab: {
+        height: '38px',
+        display: 'inline-flex',
+        alignItems: 'center',
+        fontSize: '13px',
+        color: colors.tertiary,
+        background: 'none',
+        border: 'none',
+        padding: 0,
+        cursor: 'pointer',
+        fontFamily: 'inherit',
+      },
+      tabOn: {
+        height: '38px',
+        display: 'inline-flex',
+        alignItems: 'center',
+        fontSize: '13px',
+        color: colors.primary,
+        background: 'none',
+        border: 'none',
+        padding: 0,
+        cursor: 'pointer',
+        fontFamily: 'inherit',
+        boxShadow: `inset 0 -2px 0 ${colors.primary}`,
+      },
+      /** 主按钮：反色填充（label-primary 底 + bg-base 字），和团团TV 一致。 */
       button: {
         border: `1px solid ${colors.border}`,
-        borderRadius: '8px',
-        background: colors.layer,
+        borderRadius: colors.radiusSm,
+        background: 'transparent',
         color: colors.primary,
-        fontSize: '12px',
-        padding: '5px 10px',
+        fontSize: '13px',
+        padding: '5px 12px',
         cursor: 'pointer',
+        transition: 'background .15s, border-color .15s',
       },
       buttonPrimary: {
-        border: `1px solid ${colors.accent}`,
-        borderRadius: '8px',
-        background: colors.accent,
-        color: '#fff',
+        border: '1px solid transparent',
+        borderRadius: colors.radiusSm,
+        background: colors.primary,
+        color: colors.base,
+        fontSize: '13px',
+        fontWeight: 600,
+        padding: '5px 12px',
+        cursor: 'pointer',
+        transition: 'background .15s, opacity .15s',
+      },
+      buttonSmall: {
+        border: `1px solid ${colors.border}`,
+        borderRadius: colors.radiusSm,
+        background: 'transparent',
+        color: colors.primary,
         fontSize: '12px',
-        padding: '5px 10px',
+        padding: '3px 9px',
+        cursor: 'pointer',
+      },
+      buttonSmallPrimary: {
+        border: '1px solid transparent',
+        borderRadius: colors.radiusSm,
+        background: colors.primary,
+        color: colors.base,
+        fontSize: '12px',
+        fontWeight: 600,
+        padding: '3px 9px',
         cursor: 'pointer',
       },
       buttonDanger: {
-        border: '1px solid #c0504d',
-        borderRadius: '8px',
+        border: `1px solid ${colors.border}`,
+        borderRadius: colors.radiusSm,
         background: 'transparent',
-        color: '#c0504d',
+        color: colors.error,
         fontSize: '12px',
-        padding: '5px 10px',
+        padding: '3px 9px',
         cursor: 'pointer',
       },
       input: {
@@ -376,8 +455,8 @@ window.__ModuleLoader__.load({
       groupCount: { fontSize: '11px', color: colors.secondary },
       grid: { display: 'flex', flexWrap: 'wrap', gap: '10px' },
       empty: {
-        border: `1px dashed ${colors.border}`,
-        borderRadius: '10px',
+        border: `1px dashed ${colors.border2}`,
+        borderRadius: colors.radiusMd,
         padding: '14px',
         fontSize: '12px',
         color: colors.secondary,
@@ -385,27 +464,70 @@ window.__ModuleLoader__.load({
       card: {
         width: '150px',
         border: `1px solid ${colors.border}`,
-        borderRadius: '10px',
+        borderRadius: colors.radiusMd,
         background: colors.layer,
         overflow: 'hidden',
         cursor: 'pointer',
+        transition: 'border-color .15s, transform .15s',
       },
       cardOn: {
         width: '150px',
         border: `2px solid ${colors.accent}`,
-        borderRadius: '10px',
+        borderRadius: colors.radiusMd,
         background: colors.layer,
         overflow: 'hidden',
         cursor: 'pointer',
       },
-      cardImage: { width: '100%', height: '140px', objectFit: 'cover', display: 'block', background: '#2a2a2e' },
-      cardBody: { padding: '6px 8px', display: 'flex', flexDirection: 'column', gap: '4px' },
-      cardName: { fontSize: '12px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
-      cardMeta: { fontSize: '10px', color: colors.secondary, display: 'flex', justifyContent: 'space-between', gap: '4px' },
+      cardImage: { width: '100%', height: '140px', objectFit: 'cover', display: 'block', background: colors.layer2 },
+      cardBody: { padding: '6px 10px 10px', display: 'flex', flexDirection: 'column', gap: '6px' },
+      cardName: { fontSize: '13px', fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
+      cardMeta: { fontSize: '11px', color: colors.tertiary, display: 'flex', justifyContent: 'space-between', gap: '4px' },
+      /** 模型卡底部的操作条（细上边框 + 与卡片同底色）。 */
+      cardFoot: {
+        display: 'flex',
+        alignItems: 'center',
+        gap: '8px',
+        padding: '8px 10px',
+        borderTop: `1px solid ${colors.border}`,
+      },
+      /** 能力小块（替代一长串句子，扫一眼就知道能不能这么用）。 */
+      capChips: { display: 'flex', flexWrap: 'wrap', gap: '4px' },
+      capChip: {
+        fontSize: '11px',
+        color: colors.secondary,
+        border: `1px solid ${colors.border}`,
+        borderRadius: '4px',
+        background: colors.layer2,
+        padding: '1px 6px',
+      },
+      /** 状态胶囊（成功 / 失败 / 中性）。 */
+      pill: (kind) => ({
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: '4px',
+        fontSize: '11px',
+        borderRadius: '999px',
+        padding: '1px 8px',
+        border: `1px solid ${kind === 'ok' ? 'color-mix(in srgb, ' + colors.success + ' 35%, transparent)' : kind === 'err' ? 'color-mix(in srgb, ' + colors.error + ' 35%, transparent)' : colors.border}`,
+        color: kind === 'ok' ? colors.success : kind === 'err' ? colors.error : colors.tertiary,
+        background: kind === 'ok' ? 'color-mix(in srgb, ' + colors.success + ' 8%, transparent)' : kind === 'err' ? 'color-mix(in srgb, ' + colors.error + ' 8%, transparent)' : 'transparent',
+      }),
+      /** 底部说明条（密钥怎么存 / 错误怎么分类）。 */
+      footerBar: {
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: '10px',
+        padding: '9px 18px',
+        borderTop: `1px solid ${colors.border}`,
+        fontSize: '12px',
+        color: colors.dimmed,
+        flex: 'none',
+      },
       tagPill: {
         fontSize: '10px',
         border: `1px solid ${colors.border}`,
-        borderRadius: '999px',
+        borderRadius: '4px',
         padding: '0 6px',
         color: colors.secondary,
       },
@@ -421,24 +543,31 @@ window.__ModuleLoader__.load({
         background: colors.layer,
       },
       banner: (kind) => ({
-        margin: '8px 16px',
+        margin: '8px 18px',
         padding: '8px 12px',
-        borderRadius: '8px',
+        borderRadius: colors.radiusSm,
         fontSize: '12px',
-        border: `1px solid ${kind === 'error' ? '#c0504d' : colors.border}`,
-        color: kind === 'error' ? '#c0504d' : colors.secondary,
-        background: colors.layer,
+        border: `1px solid ${kind === 'error' ? 'color-mix(in srgb, ' + colors.error + ' 30%, transparent)' : colors.border}`,
+        color: kind === 'error' ? colors.error : colors.secondary,
+        background: kind === 'error' ? 'color-mix(in srgb, ' + colors.error + ' 6%, transparent)' : colors.layer,
       }),
+      /** 抽屉的遮罩层：点空白处关掉（点抽屉内部不关）。 */
+      drawerLayer: {
+        position: 'fixed',
+        inset: 0,
+        zIndex: 39,
+        background: 'var(--dsw-alias-bg-mask-1, rgba(0,0,0,.44))',
+      },
       drawer: {
         position: 'fixed',
         top: 0,
         right: 0,
         bottom: 0,
-        width: '420px',
-        maxWidth: '92vw',
+        width: '520px',
+        maxWidth: '94vw',
         background: colors.base,
         borderLeft: `1px solid ${colors.border}`,
-        boxShadow: '-8px 0 24px rgba(0,0,0,.18)',
+        boxShadow: colors.shadow3,
         display: 'flex',
         flexDirection: 'column',
         zIndex: 40,
@@ -447,10 +576,57 @@ window.__ModuleLoader__.load({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
-        padding: '12px 14px',
+        gap: '12px',
+        padding: '14px 18px 10px',
         borderBottom: `1px solid ${colors.border}`,
       },
-      drawerBody: { flex: '1 1 auto', overflow: 'auto', padding: '12px 14px' },
+      drawerFoot: {
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: '10px',
+        padding: '12px 18px',
+        borderTop: `1px solid ${colors.border}`,
+      },
+      /** 表单字段：12px 标签 + layer-1 输入框 + radius-sm（与团团TV 设置卡同口径）。 */
+      field: { display: 'flex', flexDirection: 'column', gap: '4px' },
+      fieldLabel: { fontSize: '12px', color: colors.secondary },
+      drawerBody: { flex: '1 1 auto', overflow: 'auto', padding: '14px 18px 18px', display: 'flex', flexDirection: 'column', gap: '12px' },
+      /** 参考图选择块（方形缩略图 + 槽位小字，选中用品牌色描边）。 */
+      refPick: {
+        width: '88px',
+        border: `1px solid ${colors.border}`,
+        borderRadius: colors.radiusSm,
+        background: colors.layer,
+        overflow: 'hidden',
+        cursor: 'pointer',
+      },
+      refPickOn: {
+        width: '88px',
+        border: `1px solid ${colors.accent}`,
+        borderRadius: colors.radiusSm,
+        background: colors.layer,
+        overflow: 'hidden',
+        cursor: 'pointer',
+        boxShadow: `inset 0 0 0 1px ${colors.accent}`,
+      },
+      refPickImage: {
+        width: '100%',
+        aspectRatio: '1 / 1',
+        objectFit: 'cover',
+        display: 'block',
+        background: colors.layer2,
+      },
+      /** 出图结果（3:4 竖图，和穿搭场景的实际比例一致）。 */
+      resultImage: {
+        width: '150px',
+        aspectRatio: '3 / 4',
+        objectFit: 'cover',
+        borderRadius: colors.radiusMd,
+        border: `1px solid ${colors.border}`,
+        background: colors.layer2,
+        display: 'block',
+      },
       tagRow: {
         display: 'flex',
         alignItems: 'center',
@@ -1273,17 +1449,999 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // ─── 渠道页签（T3：渠道配置 + 试出图） ────────────────────────────────
+
+    /** 出图任务还在跑吗（决定要不要继续轮询）。 */
+    function isJobActive(job) {
+      return job !== null && job !== undefined && (job.status === 'queued' || job.status === 'running')
+    }
+
+    /**
+     * 任务状态 → 一句人话。
+     * @param {any} job
+     * @returns {string}
+     */
+    function jobStatusText(job) {
+      if (job === null || job === undefined) return ''
+      if (job.status === 'succeeded') return `成功：${job.files.length} 张，耗时 ${Math.round((job.durationMs ?? 0) / 1000)} 秒`
+      if (job.status === 'failed') return `失败（${job.error?.kind ?? '?'}）：${job.error?.message ?? ''}`
+      if (job.status === 'interrupted') return '中断：插件重启时还没跑完（不是成功）'
+      if (job.status === 'running') return `出图中…（第 ${(job.attempts ?? []).length + 1} 次尝试）`
+      return '排队中…'
+    }
+
+    /**
+     * 轮询出图任务直到它们都不再活跃（mock 压测与试出图都用它）。
+     * @param {string[]} ids
+     * @param {number} [timeoutMs]
+     * @returns {Promise<any[]>}
+     */
+    async function waitForJobs(ids, timeoutMs = 90000) {
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        const data = await requestJson(`${API.generations}?limit=50`)
+        const mine = (data.jobs ?? []).filter((job) => ids.includes(job.id))
+        if (mine.length === ids.length && mine.every((job) => !isJobActive(job))) return mine
+        await new Promise((resolve) => setTimeout(resolve, 400))
+      }
+      throw new Error(`等了 ${Math.round(timeoutMs / 1000)} 秒还有任务没结束；去任务列表看一眼，别重复提交`)
+    }
+
+    /** 协议族短名（卡片上的小胶囊）。 */
+    const FAMILY_SHORT = {
+      mock: 'mock',
+      'openai-images': 'OpenAI Images',
+      seedream: 'Seedream',
+      nanobanana: 'nanobanana',
+      'openai-compatible': '其他兼容',
+    }
+
+    /**
+     * 能力声明 → 小块标签（替代一长串句子：扫一眼就知道能不能这么用）。
+     * @param {any} capability
+     * @returns {string[]}
+     */
+    function capabilityChips(capability) {
+      if (capability === null || capability === undefined) return []
+      const styleLabel = { ratio: '比例', wh_px: '像素', tier: '档位' }[capability.sizeStyle] ?? capability.sizeStyle
+      const chips = [capability.text2img === true ? '文生图' : '仅图生图']
+      chips.push(capability.refMax > 0 ? `参考图 ≤${capability.refMax}` : '不吃参考图')
+      if (capability.multiRef === true) chips.push('多图')
+      if (capability.mask === true) chips.push('mask')
+      chips.push(`一次 ≤${capability.maxCount}`)
+      chips.push(`尺寸：${styleLabel}`)
+      return chips
+    }
+
+    /** 顶部两个页签（图库 / 渠道）。 */
+    /** 渠道 × 模型 扁平化成下拉项（右上角「模型」用）。 */
+    function modelOptions(snapshot) {
+      const options = []
+      for (const channel of snapshot?.channels ?? []) {
+        for (const model of channel.models ?? []) {
+          options.push({ key: `${channel.id}::${model.id}`, channel, model })
+        }
+      }
+      return options
+    }
+
+    /** 槽位短名：参考图缩略图下面那行小字（哪张是人、哪张是衣服，一眼看得出）。 */
+    const SLOT_SHORT = {
+      'product.top': '上装',
+      'product.bottom': '下装',
+      'product.outer': '外套',
+      'product.hat': '帽子',
+      'product.socks': '袜子',
+      'product.shoes': '鞋子',
+      'product.bag': '包',
+      'product.accessory': '配件',
+      'person.face': '正脸',
+      'person.pose': '全身照',
+      'scene.env': '环境',
+      'style.ref': '参考',
+      output: '结果',
+    }
+
+    /** 参考图按槽位选：点一个槽位 → 从图库挑，或当场从本机导入。顺序固定（人 → 衣服 → 环境）。 */
+    const REF_SLOTS = Object.freeze([
+      { slot: 'person.pose', label: '全身照' },
+      { slot: 'person.face', label: '正脸' },
+      { slot: 'product.top', label: '上装' },
+      { slot: 'product.bottom', label: '下装' },
+      { slot: 'product.outer', label: '外套' },
+      { slot: 'scene.env', label: '环境' },
+    ])
+
+    /** 顶部两个页签（图库 / 生图）。 */
+    function StudioPanel() {
+      const [tab, setTab] = useState('gallery')
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0, minWidth: 0 } },
+        h(
+          'div',
+          { style: styles.tabStrip },
+          h('button', { type: 'button', style: tab === 'gallery' ? styles.tabOn : styles.tab, onClick: () => setTab('gallery') }, '图库'),
+          h('button', { type: 'button', style: tab === 'generate' ? styles.tabOn : styles.tab, onClick: () => setTab('generate') }, '生图'),
+          h('span', { style: { ...styles.small, alignSelf: 'center', marginLeft: 'auto' } }, tab === 'gallery' ? '素材与标签' : '选模型 → 出图 → 看大图'),
+        ),
+        tab === 'gallery' ? h(GalleryPanel) : h(GeneratePanel),
+      )
+    }
+
+    /**
+     * 一列「渠道设置」里的渠道行（列表 + 测试 + 编辑 + 删除）。
+     * @param {{ channel: any, test: any, onTest: (channel: any) => void, onEdit: (channel: any) => void, onRemove: (channel: any) => void }} props
+     */
+    function ChannelRow(props) {
+      const channel = props.channel
+      const test = props.test
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', gap: '6px', padding: '10px 0', borderBottom: `1px solid ${colors.border}` } },
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+          h('span', { style: { fontSize: '13px', fontWeight: 600 } }, channel.name),
+          channel.isMock
+            ? h('span', { style: styles.pill('mute') }, '不联网 · 不花钱')
+            : h('span', { style: { ...styles.small, wordBreak: 'break-all' } }, channel.endpoint),
+          channel.isMock ? null : h('span', { style: { ...styles.capChip, fontFamily: 'ui-monospace, Consolas, monospace' } }, channel.keyMasked || '未配置密钥'),
+          test === undefined ? null : h('span', { style: styles.pill(test.ok ? 'ok' : 'err') }, test.ok ? '已连通' : test.kind ?? '连不通'),
+          h(
+            'span',
+            { style: { marginLeft: 'auto', display: 'flex', gap: '6px' } },
+            h('button', { type: 'button', style: styles.buttonSmall, onClick: () => props.onTest(channel) }, '测试连通性'),
+            channel.isMock ? null : h('button', { type: 'button', style: styles.buttonSmall, onClick: () => props.onEdit(channel) }, '编辑'),
+            channel.isMock ? null : h('button', { type: 'button', style: styles.buttonDanger, onClick: () => props.onRemove(channel) }, '删除'),
+          ),
+        ),
+        channel.isMock ? null : h(
+          'div',
+          { style: { display: 'flex', flexWrap: 'wrap', gap: '4px' } },
+          channel.models.map((model) => h('span', { key: model.id, style: styles.capChip }, `${model.id} · 参考图 ≤${model.capability.refMax}`)),
+        ),
+        test === undefined || test.ok ? null : h('div', { style: { ...styles.small, color: colors.error } }, `${test.message}${test.suggestion ? `（${test.suggestion}）` : ''}`),
+      )
+    }
+
+    /**
+     * 生图主窗：左边大图舞台，右边控制栏（模型 / 提示词 / 参考图 / 尺寸张数 / 出图）。
+     * 渠道与密钥收进右上角「渠道设置」抽屉——主窗留给结果。
+     * @param {{ initialSnapshot?: any }} [props] 单测可直接喂一份渠道快照，省掉网络
+     */
+    function GeneratePanel(props) {
+      const [snapshot, setSnapshot] = useState(props?.initialSnapshot ?? null)
+      const [assets, setAssets] = useState([])
+      const [jobs, setJobs] = useState([])
+      const [selectedKey, setSelectedKey] = useState('')
+      const [prompt, setPrompt] = useState('')
+      const [slotPicks, setSlotPicks] = useState({})
+      /** 正在给哪个槽位选图（null = 没开选图面板）。 */
+      const [pickingSlot, setPickingSlot] = useState(null)
+      const [size, setSize] = useState('')
+      const [count, setCount] = useState(1)
+      const [job, setJob] = useState(null)
+      const [stageIndex, setStageIndex] = useState(0)
+      const [error, setError] = useState('')
+      const [notice, setNotice] = useState('')
+      const [busy, setBusy] = useState(false)
+      const [settingsOpen, setSettingsOpen] = useState(false)
+      /** null = 没开表单；{ channel: null } = 新增；{ channel } = 编辑。 */
+      const [editing, setEditing] = useState(null)
+      const [tests, setTests] = useState({})
+
+      const load = useCallback(async () => {
+        try {
+          const [channelData, jobData, assetData] = await Promise.all([
+            requestJson(API.channels),
+            requestJson(`${API.generations}?limit=20`),
+            requestJson(API.assets),
+          ])
+          setSnapshot(channelData)
+          setJobs(jobData.jobs ?? [])
+          setAssets(assetData.assets ?? [])
+          setError('')
+        } catch (err) {
+          setError(err.message)
+        }
+      }, [])
+
+      useEffect(() => {
+        void load()
+      }, [load])
+
+      // 舞台上的任务还在跑就每 1.2 秒刷一次（没在跑就不发请求）。
+      useEffect(() => {
+        if (!isJobActive(job)) return undefined
+        const timer = setTimeout(async () => {
+          try {
+            const data = await requestJson(`${API.generate}?id=${encodeURIComponent(job.id)}`)
+            setJob(data.job)
+            if (!isJobActive(data.job)) {
+              setJobs((previous) => [data.job, ...previous.filter((item) => item.id !== data.job.id)])
+            }
+          } catch {
+            /* 下一次再试 */
+          }
+        }, 1200)
+        return () => clearTimeout(timer)
+      }, [job])
+
+      // 提示条 6 秒后自己消失，不留在页面上当装饰。
+      useEffect(() => {
+        if (notice === '') return undefined
+        const timer = setTimeout(() => setNotice(''), 6000)
+        return () => clearTimeout(timer)
+      }, [notice])
+
+      // Esc 也能关抽屉（点遮罩同理，但键盘更顺手）。
+      useEffect(() => {
+        if (!settingsOpen && editing === null) return undefined
+        const onKeyDown = (event) => {
+          if (event.key !== 'Escape') return
+          if (editing !== null) setEditing(null)
+          else setSettingsOpen(false)
+        }
+        window.addEventListener('keydown', onKeyDown)
+        return () => window.removeEventListener('keydown', onKeyDown)
+      }, [settingsOpen, editing])
+
+      const options = useMemo(() => modelOptions(snapshot), [snapshot])
+      const current = options.find((option) => option.key === selectedKey) ?? options[0] ?? null
+      const capability = current?.model?.capability ?? {}
+      const sizeOptions = (snapshot?.sizeOptions ?? {})[capability.sizeStyle] ?? ['1024x1024']
+      const effectiveSize = size !== '' && sizeOptions.includes(size) ? size : sizeOptions[0]
+      const refMax = capability.refMax ?? 0
+      /** 按槽位顺序取已选的素材 id（顺序稳定，发给上游就是「人 → 衣服 → 环境」）。 */
+      const pickedIds = REF_SLOTS.map((entry) => slotPicks[entry.slot]).filter((id) => typeof id === 'string' && id !== '')
+      const picked = pickedIds
+      const overLimit = refMax === 0 ? picked.length > 0 : picked.length > refMax
+      const canGenerate = current !== null && current.channel.usable === true && !busy && !overLimit
+
+      /**
+       * 挑一张素材填进槽位（点缩略图）。
+       * @param {string} slot
+       * @param {string} assetId
+       */
+      const assignSlot = (slot, assetId) => {
+        setSlotPicks((previous) => ({ ...previous, [slot]: assetId }))
+        setPickingSlot(null)
+      }
+
+      /**
+       * 给某个槽位从本机导入一张图：按该槽位入库，再自动填进槽位。
+       * @param {string} slot
+       * @param {File[]} files
+       */
+      const importIntoSlot = async (slot, files) => {
+        const file = files[0]
+        if (file === undefined) return
+        setBusy(true)
+        try {
+          const payload = await prepareUploadPayload(file, slot, FALLBACK_POLICY)
+          const saved = await postJson(API.assets, payload)
+          const asset = saved?.asset
+          if (asset !== undefined) {
+            setAssets((previous) => [asset, ...previous.filter((item) => item.id !== asset.id)])
+            assignSlot(slot, asset.id)
+            setNotice(`已导入「${SLOT_SHORT[slot] ?? slot}」：${file.name}`)
+          }
+        } catch (error) {
+          setError(`${file.name}：${error.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const submit = async () => {
+        if (current === null) return
+        setBusy(true)
+        setError('')
+        setStageIndex(0)
+        try {
+          const result = await postJson(API.generate, {
+            channelId: current.channel.id,
+            modelId: current.model.id,
+            prompt,
+            refs: picked.map((id) => ({ assetId: id })),
+            size: effectiveSize,
+            count: Number(count),
+          })
+          setJob(result.job)
+          setJobs((previous) => [result.job, ...previous.filter((item) => item.id !== result.job.id)])
+        } catch (err) {
+          setError(err.message)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const testChannel = async (channel) => {
+        setTests((previous) => ({ ...previous, [channel.id]: { ok: true, message: '测试中…' } }))
+        try {
+          const result = await postJson(`${API.channelTest}?id=${encodeURIComponent(channel.id)}`, {})
+          setTests((previous) => ({ ...previous, [channel.id]: result }))
+        } catch (err) {
+          setTests((previous) => ({ ...previous, [channel.id]: { ok: false, message: err.message } }))
+        }
+      }
+
+      const removeChannel = async (channel) => {
+        if (!window.confirm(`删除渠道「${channel.name}」？已有的出图记录不会删。`)) return
+        try {
+          await deleteJson(`${API.channel}?id=${encodeURIComponent(channel.id)}`)
+          setNotice(`已删掉渠道「${channel.name}」`)
+          await load()
+        } catch (err) {
+          setError(err.message)
+        }
+      }
+
+      const runMockStress = async () => {
+        if (snapshot === null) return
+        const mock = snapshot.channels.find((channel) => channel.isMock === true)
+        if (mock === undefined) {
+          setError('没有内置 mock 渠道，无法跑压测')
+          return
+        }
+        setBusy(true)
+        setNotice('mock 压测：提交 10 个任务（并发上限 2）…')
+        try {
+          const submitted = []
+          for (let index = 0; index < 10; index += 1) {
+            const result = await postJson(API.generate, {
+              channelId: mock.id,
+              modelId: 'mock-ok',
+              prompt: `mock 压测第 ${index + 1} 张：深色外套 + 白衬衫`,
+              count: 1,
+            })
+            submitted.push(result.job.id)
+          }
+          const settled = await waitForJobs(submitted)
+          const succeeded = settled.filter((item) => item.status === 'succeeded')
+          const uniqueFiles = new Set(settled.flatMap((item) => (item.files ?? []).map((file) => `${item.id}/${file.file}`)))
+          const ok = settled.length === 10 && succeeded.length === 10 && uniqueFiles.size === 10
+          setNotice(`mock 压测：${settled.length} 个任务，成功 ${succeeded.length} 个，独立文件 ${uniqueFiles.size} 个 → ${ok ? '0 次覆盖、0 次串号' : '有异常，看下面列表'}`)
+          await load()
+        } catch (err) {
+          setError(err.message)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      /** 舞台内容：有图看大图，没图给占位，失败给人话。 */
+      const renderStage = () => {
+        if (job === null) {
+          return h('div', { style: { ...styles.empty, width: '100%', minHeight: '260px', display: 'flex', alignItems: 'center', justifyContent: 'center' } }, '还没有出图：在右边写好提示词 / 选参考图，点「出图」')
+        }
+        const files = job.files ?? []
+        if (files.length > 0) {
+          const file = files[Math.min(stageIndex, files.length - 1)]
+          return h(
+            'div',
+            { style: { width: '100%', height: '100%', display: 'flex', flexDirection: 'column', gap: '10px', minHeight: 0 } },
+            h(
+              'div',
+              { style: { flex: '1 1 auto', minHeight: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' } },
+              h('img', {
+                src: file.url,
+                alt: file.file,
+                style: { maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', borderRadius: colors.radiusMd, border: `1px solid ${colors.border}`, background: colors.layer2 },
+              }),
+            ),
+            h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: '8px', flex: 'none', flexWrap: 'wrap' } },
+              files.length > 1
+                ? files.map((item, index) =>
+                    h('button', {
+                      key: item.file,
+                      type: 'button',
+                      style: index === stageIndex ? styles.buttonSmallPrimary : styles.buttonSmall,
+                      onClick: () => setStageIndex(index),
+                    }, `${index + 1}/${files.length}`),
+                  )
+                : h('span', { style: styles.small }, `${file.width ?? '?'} × ${file.height ?? '?'} · ${Math.round((job.durationMs ?? 0) / 1000)} 秒`),
+              h('a', { href: file.url, target: '_blank', rel: 'noreferrer', style: { ...styles.buttonSmall, textDecoration: 'none', color: colors.primary } }, '打开原图'),
+            ),
+          )
+        }
+        return h(
+          'div',
+          { style: { ...styles.empty, width: '100%', display: 'flex', flexDirection: 'column', gap: '6px', alignItems: 'center', justifyContent: 'center', minHeight: '220px' } },
+          h('span', { style: styles.pill('err') }, job.error?.kind ?? '失败'),
+          h('span', { style: { fontSize: '13px' } }, job.error?.message ?? '出图失败'),
+          job.error?.suggestion ? h('span', { style: styles.small }, `建议：${job.error.suggestion}`) : null,
+          h('span', { style: styles.small }, `尝试 ${(job.attempts ?? []).length} 次`),
+        )
+      }
+
+      if (snapshot === null) {
+        return h('div', { style: styles.body }, h('div', { style: styles.empty }, error === '' ? '正在读取渠道…' : error))
+      }
+
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 } },
+        h(
+          'div',
+          { style: styles.header },
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'baseline', gap: '10px', minWidth: 0 } },
+            h('h2', { style: styles.title }, '生图'),
+            h('span', { style: styles.subtitle }, current === null ? '还没有可用渠道' : `${current.channel.name} / ${current.model.id} · 并发 ${snapshot.concurrency}`),
+          ),
+          h(
+            'div',
+            { style: { marginLeft: 'auto', display: 'flex', gap: '8px' } },
+            h('button', { type: 'button', style: styles.button, onClick: () => setSettingsOpen(true) }, '渠道设置'),
+            h('button', { type: 'button', style: styles.button, onClick: () => void load() }, '刷新'),
+          ),
+        ),
+        notice === '' ? null : h('div', { style: styles.banner('info') }, notice),
+        error === '' ? null : h('div', { style: styles.banner('error') }, error),
+        h(
+          'div',
+          { style: { display: 'flex', flex: '1 1 auto', minHeight: 0 } },
+          h(
+            'div',
+            { style: { flex: '1 1 auto', minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', gap: '10px', padding: '0 18px 16px' } },
+            job === null
+              ? null
+              : h(
+                  'div',
+                  { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', flex: 'none' } },
+                  h('span', { style: styles.pill(isJobActive(job) ? 'mute' : job.status === 'succeeded' ? 'ok' : 'err') }, isJobActive(job) ? '进行中' : job.status === 'succeeded' ? '成功' : job.error?.kind ?? '失败'),
+                  h('span', { style: styles.small }, jobStatusText(job)),
+                  (job.notes ?? []).map((note, index) => h('span', { key: index, style: styles.small }, `· ${note}`)),
+                ),
+            h('div', { style: { flex: '1 1 auto', minHeight: 0, display: 'flex' } }, renderStage()),
+          ),
+          h(
+            'div',
+            {
+              style: {
+                width: '340px',
+                flex: 'none',
+                borderLeft: `1px solid ${colors.border}`,
+                padding: '0 16px 16px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px',
+                overflow: 'auto',
+              },
+            },
+            h(
+              'div',
+              { style: styles.field },
+              h('label', { style: styles.fieldLabel }, '模型'),
+              h(
+                'select',
+                {
+                  style: styles.input,
+                  value: current?.key ?? '',
+                  onChange: (event) => setSelectedKey(event.target.value),
+                },
+                options.map((option) => h('option', { key: option.key, value: option.key }, `${option.channel.name} / ${option.model.id}`)),
+              ),
+              current === null || current.channel.usable ? null : h('span', { style: { ...styles.small, color: colors.error } }, '这个渠道还没配密钥：去「渠道设置」填 key'),
+            ),
+            h(
+              'div',
+              { style: styles.capChips },
+              capabilityChips(capability).map((chip) => h('span', { key: chip, style: styles.capChip }, chip)),
+            ),
+            h(
+              'div',
+              { style: styles.field },
+              h('label', { style: styles.fieldLabel }, '提示词'),
+              h('textarea', {
+                style: { ...styles.input, minHeight: '84px', resize: 'vertical' },
+                value: prompt,
+                placeholder: '例如：把这张商品图穿到模特身上，脸和姿势保持不变，秋季街头自然光',
+                onChange: (event) => setPrompt(event.target.value),
+              }),
+            ),
+            h(
+              'div',
+              { style: { display: 'flex', gap: '8px', alignItems: 'flex-end' } },
+              h('div', { style: { ...styles.field, flex: '1 1 auto' } },
+                h('label', { style: styles.fieldLabel }, '尺寸'),
+                h('select', { style: styles.input, value: effectiveSize, onChange: (event) => setSize(event.target.value) }, sizeOptions.map((option) => h('option', { key: option, value: option }, option))),
+              ),
+              h('div', { style: { ...styles.field, width: '86px', flex: 'none' } },
+                h('label', { style: styles.fieldLabel }, '张数'),
+                h('input', {
+                  style: styles.input,
+                  type: 'number',
+                  min: 1,
+                  max: capability.maxCount ?? 1,
+                  value: count,
+                  onChange: (event) => setCount(event.target.value),
+                }),
+              ),
+            ),
+            h(
+              'div',
+              { style: styles.field },
+              h(
+                'div',
+                { style: { display: 'flex', alignItems: 'center', gap: '6px' } },
+                h('label', { style: styles.fieldLabel }, '参考图'),
+                h('span', { style: styles.small }, `已选 ${picked.length} 张`),
+                h('span', { style: { ...styles.small, color: picked.length > refMax ? colors.error : colors.dimmed } }, `（上限 ${refMax}）`),
+              ),
+              // 六个槽位：点一下 → 从图库挑 / 当场从本机导入；再点可换或清除
+              h(
+                'div',
+                { style: { display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '6px' } },
+                REF_SLOTS.map((entry) => {
+                  const assetId = slotPicks[entry.slot]
+                  const asset = assets.find((item) => item.id === assetId)
+                  const active = pickingSlot === entry.slot
+                  return h(
+                    'div',
+                    {
+                      key: entry.slot,
+                      style: {
+                        border: `1px solid ${asset === undefined ? colors.border2 : colors.accent}`,
+                        borderRadius: colors.radiusSm,
+                        background: active ? colors.layer2 : colors.layer,
+                        overflow: 'hidden',
+                        cursor: 'pointer',
+                        ...(active ? { boxShadow: `0 0 0 1px ${colors.accent}` } : {}),
+                      },
+                      onClick: () => setPickingSlot(active ? null : entry.slot),
+                      title: asset === undefined ? `给「${entry.label}」选一张图` : `${asset.fileName ?? asset.id}（点一下可换）`,
+                    },
+                    asset === undefined
+                      ? h(
+                          'div',
+                          { style: { ...styles.refPickImage, display: 'flex', alignItems: 'center', justifyContent: 'center', color: colors.dimmed, fontSize: '16px' } },
+                          '＋',
+                        )
+                      : h('img', { src: `${API.assetFile}?id=${encodeURIComponent(asset.id)}&which=thumb`, alt: entry.label, style: styles.refPickImage }),
+                    h(
+                      'div',
+                      { style: { padding: '2px 4px', fontSize: '10px', textAlign: 'center', color: asset === undefined ? colors.dimmed : colors.primary, borderTop: `1px solid ${colors.border}`, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } },
+                      entry.label,
+                    ),
+                  )
+                }),
+              ),
+              pickingSlot === null
+                ? null
+                : h(
+                    'div',
+                    { style: { border: `1px solid ${colors.accent}`, borderRadius: colors.radiusSm, padding: '8px', display: 'flex', flexDirection: 'column', gap: '8px' } },
+                    h(
+                      'div',
+                      { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
+                      h('span', { style: styles.small }, `给「${(REF_SLOTS.find((entry) => entry.slot === pickingSlot) ?? {}).label ?? pickingSlot}」选一张`),
+                      h(
+                        'label',
+                        { style: { ...styles.buttonSmall, marginLeft: 'auto', cursor: 'pointer' }, title: '从本机选一张，直接存进这个槽位' },
+                        '从本机选…',
+                        h('input', {
+                          type: 'file',
+                          accept: 'image/*',
+                          style: { display: 'none' },
+                          onChange: (event) => {
+                            const files = [...(event.target.files ?? [])]
+                            event.target.value = ''
+                            void importIntoSlot(pickingSlot, files)
+                          },
+                        }),
+                      ),
+                      slotPicks[pickingSlot] === undefined
+                        ? null
+                        : h(
+                            'button',
+                            {
+                              type: 'button',
+                              style: styles.buttonSmall,
+                              onClick: () => {
+                                setSlotPicks((previous) => {
+                                  const next = { ...previous }
+                                  delete next[pickingSlot]
+                                  return next
+                                })
+                                setPickingSlot(null)
+                              },
+                            },
+                            '清除',
+                          ),
+                    ),
+                    assets.length === 0
+                      ? h('div', { style: styles.empty }, '图库里还没有素材：点右上「从本机选…」导一张')
+                      : h(
+                          'div',
+                          { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, 56px)', gap: '6px', maxHeight: '160px', overflow: 'auto' } },
+                          assets.slice(0, 60).map((asset) =>
+                            h(
+                              'div',
+                              {
+                                key: asset.id,
+                                style: { ...(pickingSlot !== null && slotPicks[pickingSlot] === asset.id ? styles.refPickOn : styles.refPick), width: '56px' },
+                                onClick: () => assignSlot(pickingSlot, asset.id),
+                                title: `${asset.fileName ?? asset.id} · ${SLOT_SHORT[asset.slot] ?? asset.slot}`,
+                              },
+                              h('img', { src: `${API.assetFile}?id=${encodeURIComponent(asset.id)}&which=thumb`, alt: asset.fileName ?? asset.id, style: styles.refPickImage }),
+                            ),
+                          ),
+                        ),
+                  ),
+              overLimit ? h('span', { style: { ...styles.small, color: colors.error } }, refMax === 0 ? '这个模型只能文生图，不能给参考图' : `这个模型最多 ${refMax} 张参考图，先去掉几张`) : null,
+            ),
+            h(
+              'button',
+              { type: 'button', style: { ...styles.buttonPrimary, width: '100%', padding: '8px 12px' }, disabled: !canGenerate, onClick: () => void submit() },
+              busy ? '处理中…' : '出图',
+            ),
+            h('div', { style: styles.groupHead }, h('span', { style: { fontSize: '12px', fontWeight: 600 } }, '最近的出图'), h('span', { style: styles.groupCount }, `${jobs.length} 条`)),
+            jobs.length === 0
+              ? h('div', { style: styles.empty }, '还没有出过图')
+              : h(
+                  'div',
+                  { style: { display: 'flex', flexDirection: 'column', gap: '6px' } },
+                  jobs.slice(0, 12).map((item) =>
+                    h(
+                      'div',
+                      {
+                        key: item.id,
+                        style: { display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', padding: '2px 0' },
+                        onClick: () => {
+                          setJob(item)
+                          setStageIndex(0)
+                        },
+                      },
+                      item.files && item.files.length > 0
+                        ? h('img', { src: item.files[0].url, alt: item.modelId, style: { width: '34px', height: '34px', objectFit: 'cover', borderRadius: colors.radiusSm, border: `1px solid ${colors.border}` } })
+                        : h('div', { style: { width: '34px', height: '34px', borderRadius: colors.radiusSm, border: `1px dashed ${colors.border2}` } }),
+                      h('div', { style: { minWidth: 0, display: 'flex', flexDirection: 'column' } },
+                        h('span', { style: { ...styles.small, color: colors.primary, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, `${item.modelId}${item.prompt ? ` · ${item.prompt.slice(0, 18)}` : ''}`),
+                        h('span', { style: styles.small }, item.status === 'succeeded' ? '成功' : item.error?.kind ?? item.status),
+                      ),
+                    ),
+                  ),
+                ),
+          ),
+        ),
+        h('div', { style: styles.footerBar }, h('span', {}, '参考图来自图库'), h('span', {}, 'auth / quota / unsupported / policy 不重试 · timeout / upstream 重试 1 次')),
+        settingsOpen
+          ? h(
+              'div',
+              { style: styles.drawerLayer, onClick: () => setSettingsOpen(false) },
+              // 抽屉内部的点击不冒泡到遮罩（否则点哪里都会关）
+              h(
+                'div',
+                { style: { display: 'contents' }, onClick: (event) => event.stopPropagation() },
+                h(ChannelSettingsDrawer, {
+                  snapshot,
+                  tests,
+                  busy,
+                  onClose: () => setSettingsOpen(false),
+                  onTest: testChannel,
+                  onRemove: removeChannel,
+                  onEdit: (channel) => setEditing({ channel }),
+                  onNew: () => setEditing({ channel: null }),
+                  onStress: runMockStress,
+                }),
+              ),
+            )
+          : null,
+        editing === undefined || editing === null
+          ? null
+          : h(
+              'div',
+              { style: styles.drawerLayer, onClick: () => setEditing(null) },
+              h(
+                'div',
+                { style: { display: 'contents' }, onClick: (event) => event.stopPropagation() },
+                h(ChannelFormDrawer, {
+                  channel: editing.channel,
+                  snapshot,
+                  onClose: () => setEditing(null),
+                  onSaved: async (message) => {
+                    setNotice(message)
+                    setEditing(null)
+                    await load()
+                  },
+                }),
+              ),
+            ),
+      )
+    }
+
+    /**
+     * 渠道设置抽屉：渠道列表 + 新增 / 编辑 / 删除 / 连通性测试 / mock 压测。
+     * @param {any} props
+     */
+    function ChannelSettingsDrawer(props) {
+      return h(
+        'div',
+        { style: styles.drawer },
+        h(
+          'div',
+          { style: styles.drawerHead },
+          h('span', { style: { fontSize: '14px', fontWeight: 650 } }, '渠道设置'),
+          h('button', { type: 'button', style: { ...styles.buttonSmall, marginLeft: 'auto' }, onClick: props.onClose }, '关闭'),
+        ),
+        h(
+          'div',
+          { style: styles.drawerBody },
+          h('div', { style: { ...styles.banner('info'), margin: 0 } }, '密钥只存本机 channels.json（权限 0600），界面只显示脱敏值。'),
+          props.snapshot.channels.map((channel) =>
+            h(ChannelRow, {
+              key: channel.id,
+              channel,
+              test: props.tests[channel.id],
+              onTest: props.onTest,
+              onEdit: props.onEdit,
+              onRemove: props.onRemove,
+            }),
+          ),
+        ),
+        h(
+          'div',
+          { style: styles.drawerFoot },
+          h(
+            'span',
+            { style: { display: 'flex', gap: '8px' } },
+            h('button', { type: 'button', style: styles.buttonSmall, disabled: props.busy, onClick: props.onStress }, props.busy ? '压测中…' : '跑 mock 验收'),
+            h('button', { type: 'button', style: styles.buttonSmallPrimary, onClick: props.onNew }, '＋ 新增平台'),
+          ),
+          h('span', { style: styles.small }, '跑不通先点「测试连通性」——只调 /models'),
+        ),
+      )
+    }
+
+    function ChannelFormDrawer(props) {
+      const isNew = props.channel === null
+      const defaults = props.snapshot.familyDefaults ?? {}
+      const families = props.snapshot.families ?? []
+      const [name, setName] = useState(isNew ? '' : props.channel.name)
+      const [endpoint, setEndpoint] = useState(isNew ? '' : props.channel.endpoint)
+      const [key, setKey] = useState('')
+      const [rows, setRows] = useState(() => {
+        const source = isNew
+          ? [{ id: '', family: 'openai-images', capability: null }]
+          : props.channel.models.map((model) => ({ id: model.id, family: model.family, capability: model.capability }))
+        return source.map((model) => {
+          const base = model.capability ?? defaults[model.family] ?? {}
+          return {
+            id: model.id,
+            family: model.family,
+            text2img: base.text2img !== false,
+            multiRef: base.multiRef === true,
+            refMax: base.refMax ?? 1,
+            mask: base.mask === true,
+            sizeStyle: base.sizeStyle ?? 'tier',
+            maxCount: base.maxCount ?? 1,
+          }
+        })
+      })
+      const [error, setError] = useState('')
+      const [saving, setSaving] = useState(false)
+
+      const updateRow = (index, patch) => {
+        setRows((previous) => previous.map((row, position) => (position === index ? { ...row, ...patch } : row)))
+      }
+
+      const save = async () => {
+        setSaving(true)
+        setError('')
+        const models = rows.map((row) => ({
+          id: row.id.trim(),
+          family: row.family,
+          capability: {
+            text2img: row.text2img,
+            multiRef: row.multiRef,
+            refMax: Number(row.refMax),
+            mask: row.mask,
+            sizeStyle: row.sizeStyle,
+            maxCount: Number(row.maxCount),
+          },
+        }))
+        const payload = { name, endpoint, models }
+        // 密钥只在真的填了才发：面板显示的是脱敏值，回传空串会把它清空。
+        if (key.trim() !== '') payload.key = key.trim()
+        try {
+          if (isNew) {
+            await postJson(API.channels, payload)
+            await props.onSaved(`已新增渠道「${name}」`)
+          } else {
+            await patchJson(`${API.channel}?id=${encodeURIComponent(props.channel.id)}`, payload)
+            await props.onSaved(`已保存渠道「${name}」`)
+          }
+        } catch (err) {
+          setError(err.message)
+          setSaving(false)
+        }
+      }
+
+      return h(
+        'div',
+        { style: styles.drawer },
+        h(
+          'div',
+          { style: styles.drawerHead },
+          h('span', { style: { fontSize: '14px', fontWeight: 650 } }, isNew ? '新增平台' : `编辑 · ${props.channel.name}`),
+          h('button', { type: 'button', style: { ...styles.buttonSmall, marginLeft: 'auto' }, onClick: props.onClose }, '关闭'),
+        ),
+        h(
+          'div',
+          { style: styles.drawerBody },
+          h('div', { style: { ...styles.banner('info'), margin: 0 } }, '密钥只写进本机 channels.json（权限 0600）；保存后界面只显示 sk-****9f3c 这样的脱敏值。'),
+          error === '' ? null : h('div', { style: { ...styles.banner('error'), margin: 0 } }, error),
+          h('div', { style: styles.field },
+            h('label', { style: styles.fieldLabel }, '渠道名'),
+            h('input', { style: styles.input, value: name, placeholder: '我的 OpenAI 代理', onChange: (event) => setName(event.target.value) }),
+            h('label', { style: { ...styles.fieldLabel, marginTop: '8px' } }, 'endpoint（含 /v1，例如 https://api.openai.com/v1）'),
+            h('input', { style: { ...styles.input, fontFamily: 'ui-monospace, Consolas, monospace' }, value: endpoint, placeholder: 'https://…', onChange: (event) => setEndpoint(event.target.value) }),
+            h('label', { style: { ...styles.fieldLabel, marginTop: '8px' } }, isNew ? 'api key（只存本机，界面只显示脱敏值）' : `api key（留空＝不改；现在是 ${props.channel.keyMasked || '未配置'}）`),
+            h('input', {
+              style: { ...styles.input, fontFamily: 'ui-monospace, Consolas, monospace' },
+              type: 'password',
+              value: key,
+              placeholder: isNew ? 'sk-…' : '不填就保持原值',
+              autoComplete: 'off',
+              onChange: (event) => setKey(event.target.value),
+            }),
+          ),
+          h('div', { style: { ...styles.groupHead, marginTop: '4px' } },
+            h('span', { style: styles.groupTitle }, '模型目录'),
+            h('span', { style: styles.groupCount }, '同一平台可以有多个模型，能力可以逐个改'),
+          ),
+          rows.map((row, index) =>
+            h(
+              'div',
+              { key: index, style: { ...styles.tagRow, flexWrap: 'wrap', alignItems: 'center', gap: '6px', padding: '8px 0' } },
+              h('input', {
+                style: { ...styles.input, minWidth: '150px' },
+                value: row.id,
+                placeholder: '模型名，例如 gpt-image-2.6',
+                onChange: (event) => updateRow(index, { id: event.target.value }),
+              }),
+              h(
+                'select',
+                {
+                  style: { ...styles.input, minWidth: '0' },
+                  value: row.family,
+                  onChange: (event) => {
+                    const family = event.target.value
+                    const base = defaults[family] ?? {}
+                    updateRow(index, {
+                      family,
+                      text2img: base.text2img !== false,
+                      multiRef: base.multiRef === true,
+                      refMax: base.refMax ?? 1,
+                      mask: base.mask === true,
+                      sizeStyle: base.sizeStyle ?? 'tier',
+                      maxCount: base.maxCount ?? 1,
+                    })
+                  },
+                },
+                families.map((family) => h('option', { key: family.id, value: family.id }, family.label)),
+              ),
+              h('label', { style: styles.small }, '参考图≤'),
+              h('input', {
+                style: { ...styles.input, minWidth: '48px', width: '56px' },
+                type: 'number',
+                min: 0,
+                max: 12,
+                value: row.refMax,
+                onChange: (event) => updateRow(index, { refMax: Number(event.target.value) }),
+              }),
+              h('label', { style: styles.small }, '一次≤'),
+              h('input', {
+                style: { ...styles.input, minWidth: '48px', width: '56px' },
+                type: 'number',
+                min: 1,
+                max: 9,
+                value: row.maxCount,
+                onChange: (event) => updateRow(index, { maxCount: Number(event.target.value) }),
+              }),
+              h(
+                'label',
+                { style: { ...styles.small, display: 'flex', alignItems: 'center', gap: '4px' } },
+                h('input', { type: 'checkbox', checked: row.text2img, onChange: (event) => updateRow(index, { text2img: event.target.checked }) }),
+                '文生图',
+              ),
+              h(
+                'label',
+                { style: { ...styles.small, display: 'flex', alignItems: 'center', gap: '4px' } },
+                h('input', { type: 'checkbox', checked: row.multiRef, onChange: (event) => updateRow(index, { multiRef: event.target.checked }) }),
+                '多图',
+              ),
+              h(
+                'label',
+                { style: { ...styles.small, display: 'flex', alignItems: 'center', gap: '4px' } },
+                h('input', { type: 'checkbox', checked: row.mask, onChange: (event) => updateRow(index, { mask: event.target.checked }) }),
+                'mask',
+              ),
+              h(
+                'select',
+                { style: { ...styles.input, minWidth: '0' }, value: row.sizeStyle, onChange: (event) => updateRow(index, { sizeStyle: event.target.value }) },
+                h('option', { value: 'tier' }, '尺寸：档位'),
+                h('option', { value: 'wh_px' }, '尺寸：像素'),
+                h('option', { value: 'ratio' }, '尺寸：比例'),
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  style: styles.buttonDanger,
+                  disabled: rows.length <= 1,
+                  onClick: () => setRows((previous) => previous.filter((_, position) => position !== index)),
+                },
+                '删',
+              ),
+            ),
+          ),
+          h(
+            'div',
+            { style: { display: 'flex', gap: '8px' } },
+            h(
+              'button',
+              {
+                type: 'button',
+                style: styles.buttonSmall,
+                onClick: () =>
+                  setRows((previous) => [
+                    ...previous,
+                    { id: '', family: 'openai-images', text2img: true, multiRef: true, refMax: 5, mask: true, sizeStyle: 'tier', maxCount: 4 },
+                  ]),
+              },
+              '＋ 加一个模型',
+            ),
+          ),
+        ),
+        h(
+          'div',
+          { style: styles.drawerFoot },
+          h('span', { style: styles.small }, '跑不通先点「测试连通性」——它只调 /models，不花生图额度'),
+          h(
+            'span',
+            { style: { display: 'flex', gap: '8px' } },
+            h('button', { type: 'button', style: styles.buttonSmall, onClick: props.onClose }, '取消'),
+            h('button', { type: 'button', style: styles.buttonPrimary, disabled: saving, onClick: () => void save() }, saving ? '保存中…' : '保存'),
+          ),
+        ),
+      )
+    }
     return {
       inject: ['slots'],
       PANEL_KEY,
       apply(ctx) {
         ctx.effect(
-          () => ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_KEY }, GalleryPanel)),
+          () => ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_KEY }, StudioPanel)),
           'outfit-studio: gallery panel',
         )
       },
       // Node 侧单测引用同一份实现；浏览器里也用这些函数。
-      __internals: { fitWithin, toQuery, dominantColorFromRgba, buildUploadPayload, DIMENSION_ORDER, API, FALLBACK_POLICY },
+      __internals: {
+        fitWithin,
+        toQuery,
+        dominantColorFromRgba,
+        buildUploadPayload,
+        DIMENSION_ORDER,
+        API,
+        FALLBACK_POLICY,
+        jobStatusText,
+        isJobActive,
+        capabilityChips,
+        modelOptions,
+        StudioPanel,
+        GeneratePanel,
+        ChannelSettingsDrawer,
+        ChannelRow,
+        ChannelFormDrawer,
+      },
     }
   },
 })
+

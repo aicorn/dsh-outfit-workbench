@@ -8,6 +8,7 @@
 
 - 插件骨架（T1）：`package.json` + `cordis.patch.yml` + `src/`（`domain` / `store` / `providers` / `pipeline` / `tools` / `web`）+ `prompts/` + `skills/`。
 - 素材图库 + 标签管理（T2）：拖拽 / 多选导入 → 8 个分区归位、三档文件（原图 / preview≤1024 / thumb=256，可重建）、受控维度 + 自由标签（单个与批量）、标签组合 + 槽位 + 文件名筛选、标签改名 / 合并 / 删除（级联、显示使用数）、批量移动槽位 / 打标 / 删除（二次确认）；被历史生成记录引用的素材删除走**归档**（`archived=true`），历史仍能打开原图。
+- 渠道配置 + 第三方生图适配层（T3）：面板「渠道」页签可配多个平台（endpoint + 密钥脱敏显示 + 多模型目录 + 连通性测试），三个协议族（OpenAI Images `/images/edits` 多图 + mask、Seedream JSON `image` 数组、nanobanana `aspect_ratio`/`image_size`）+ 不联网的 mock；能力声明 `{text2img, multiRef, refMax, mask, sizeStyle, maxCount}` 与降级；队列并发 1–2、错误六分类、`timeout`/`upstream` 各重试 1 次；出图结果落盘 + 同源 URL 预览。详见 [渠道与适配层](docs/CHANNELS.md)。
 - 领域模型与本地存储（T1）：槽位、素材、标签、配方、生成记录（`Run` / `StageRun` / `Attempt`），`data/index.json` + `data/assets/<id>/`，原子写 + 单写队列。
 - [架构](docs/ARCHITECTURE.md)：四类素材怎么建模、为什么必须分段出图、第三方 API 怎么适配、agent 与 skill 各自负责什么、「任务（Run）」怎么记录每一次执行。
 - [流水线细节](docs/PIPELINE.md)：每段的提示词模板、缓存键与失效条件、重试与预算、QA 判分、10 组验收样例、排错手册。
@@ -17,10 +18,19 @@
 
 ```sh
 pnpm install          # 零运行时依赖；首次需要（pnpm 会自动补）
-pnpm test             # 领域 / 存储 / 种子 / 插件加载 / 图库 / 图库路由 / 客户端算法 七组测试
+pnpm test             # 十一组测试（领域 / 存储 / 种子 / 插件 / 图库 / 图库路由 / 客户端算法 / 渠道领域 / 适配器 / 队列 / 渠道与出图路由）；串行跑，避开 Windows 下并行文件 IO 抖动
 node scripts/seed.mjs            # 灌种子：12 条占位素材 + 2 个假生成记录（一成一败）
 node scripts/seed.mjs --clean    # 清数据：删掉 data/index.json 与 data/assets/
 ```
+
+出图相关的环境变量：
+
+| 变量 | 默认 | 干什么 |
+|---|---|---|
+| `OUTFIT_DATA_DIR` | `~/.dsh/outfit-studio/data` | 数据目录（素材 / 标签 / `channels.json` / `generations/` 都在这） |
+| `OUTFIT_GEN_CONCURRENCY` | `2` | 出图并发，夹在 1–2 |
+| `OUTFIT_GEN_TIMEOUT_MS` | `120000` | 单次上游调用超时（毫秒） |
+
 
 数据目录：**插件运行时默认写 `~/.dsh/outfit-studio/data`**（`OUTFIT_DATA_DIR` 可覆盖）。不要用包内目录——插件装进 profile 后位于 `node_modules/dsh-outfit-studio/`，升级会把整目录换掉，素材会跟着丢。仓库里的 `data/` 只给开发 / 测试用；种子图是 1×1 占位 PNG，**不能拿去调真实 API**。
 
@@ -43,13 +53,27 @@ node scripts/seed.mjs --clean --data "$HOME/.dsh/outfit-studio/data"
 | GET·PATCH·DELETE | `/api/outfit/tag?id=` | 单个标签：查 / 改名·改色 / 删除（级联清引用） |
 | POST | `/api/outfit/tag-merge` | 合并：`{ from: [id...], into: id }`，使用数相加 |
 
+### 渠道与出图接口（T3，同样只在 127.0.0.1）
+
+| 方法 | 路径 | 干什么 |
+|---|---|---|
+| GET·POST | `/api/outfit/channels` | 渠道列表（密钥脱敏 + 面板枚举）/ 新建（name + endpoint + key + models） |
+| GET·PATCH·DELETE | `/api/outfit/channel?id=` | 单个渠道：查 / 改（不给 key 就保持原值）/ 删（内置 mock 不可删） |
+| POST | `/api/outfit/channel-test?id=` | 连通性测试：真渠道打 `/models`（不花生图额度），mock 直接 ok |
+| POST | `/api/outfit/generate` | 提交出图 → `202` + 任务记录（参考图可给图库 id / 本地路径 / data URL） |
+| GET | `/api/outfit/generate?id=` | 查任务：状态、每次尝试、错误分类与建议、产出图 URL |
+| GET | `/api/outfit/generations?limit=` | 最近任务 + 队列数字（并发 / 峰值 / 已跑） |
+| GET | `/api/outfit/generation-file?id=&file=` | 读产出图（同源 URL，面板 `<img>` 直接用） |
+
+渠道存在 `<数据目录>/channels.json`（写入后 `chmod 0600`），出图产物在 `<数据目录>/generations/<jobId>/`（`job.json` + `out-N.png`）。协议细节、错误分类、实测能力表见 [渠道与适配层](docs/CHANNELS.md)。
+
 图像缩放不在宿主做（零依赖）：面板用浏览器 canvas 生成 preview / thumb，宿主只按**文件头**判断是不是图、读宽高、原子落盘——非图片 / 0 字节 / 超 24 MB 一律 400 且一个字节都不写。
 
 ### 装进 DSH profile
 
 ```sh
 # 1) 打包（在仓库根目录）
-npm pack                        # 产出 dsh-outfit-studio-0.1.0.tgz
+npm pack                        # 产出 dsh-outfit-studio-0.3.4.tgz
 
 # 2) 把包放到稳定目录（不要放任务临时目录，否则 file: 依赖会断）
 #    ~/.dsh/plugin-packages/<任务ID>/
@@ -122,7 +146,12 @@ pnpm add file:<上一步的 .tgz 绝对路径>
 
 - 设计稿（架构 + 流水线 + 任务链）的 SPEC：[`docs/tasks/7db244e8-7f8b-4d47-9b1c-635e91c4bb68/SPEC.md`](docs/tasks/7db244e8-7f8b-4d47-9b1c-635e91c4bb68/SPEC.md)。
 - T1（插件骨架 + 素材域模型 + 本地存储）的 SPEC：[`docs/tasks/6cc1549c-7813-4cf3-8b8f-1d3a75094810/SPEC.md`](docs/tasks/6cc1549c-7813-4cf3-8b8f-1d3a75094810/SPEC.md)。
+- T3（渠道配置 + 第三方生图适配层）的 SPEC：[`docs/tasks/d33576d9-564f-4c3e-9e8f-b3a32f9309b3/SPEC.md`](docs/tasks/d33576d9-564f-4c3e-9e8f-b3a32f9309b3/SPEC.md)。
 
 ## 未验证
 
-三段流水线的真实出图质量（脸像不像、服装颜色图案准不准）、各渠道参考图上限、单套成本与耗时，都还没有真实 API 实测；T3 与 T6 会把结论回写到上面两份文档。
+三段流水线的真实出图质量（脸像不像、服装颜色图案准不准）、各渠道参考图上限、单套成本与耗时，都还没有真实 API 实测；T3 已经能把渠道跑通并记录每次尝试与错误分类，`docs/CHANNELS.md` §7 的「本机实测渠道能力表」会在真实调用后回填（nanobanana 的尺寸字段各家代理有差异，可能 400）。T3 与 T6 会把结论回写到上面几份文档。
+
+
+
+

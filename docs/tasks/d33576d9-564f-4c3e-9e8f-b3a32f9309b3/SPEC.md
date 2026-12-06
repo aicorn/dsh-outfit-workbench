@@ -139,6 +139,7 @@ T2 之后图库里有真图了，但**图还出不来**：这一卡把「图从�
 - 新增路由：`src/routes/channels.js`（CRUD + 连通性测试）、`src/routes/generate.js`（提交 / 查 / 列表 / 同源预览）。
 - 接线：`src/index.js`（三个 provider + 注册 9 条新路由）、`src/http.js`（生图分类错误 → 状态码）、`src/domain/index.js`（新出口）。
 - 面板：`src/web/client.js`（图库 / 渠道两个页签、渠道卡、新增/编辑抽屉、试出图抽屉、mock 压测按钮）。
+  - 视觉按用户要求对齐「团团TV」的设计语言（同一套 DSH alias tokens）：下划线式页签、`bg-layer-1 + border-l1` 细边卡片、`radius-md` 圆角、主按钮**反色填充**（label-primary 底 + bg-base 字）、能力用小块标签代替长句、状态用 tinted 胶囊、抽屉底部固定操作条 + 面板底部说明条。
 - 文档：`docs/CHANNELS.md`（新）、`README.md`、`src/providers/README.md`。
 - 测试：新增 `test/channel-domain.test.js`、`test/adapters.test.js`、`test/queue.test.js`、`test/channels-routes.test.js`，并在 `test/plugin.test.js` 加了一条「渠道页签组件能渲染」的冒烟。
 

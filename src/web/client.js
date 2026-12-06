@@ -281,13 +281,31 @@ window.__ModuleLoader__.load({
 
     // ─── 样式 ─────────────────────────────────────────────────────────────
 
+    /**
+     * 设计语言沿用 DSH 的 alias tokens（与团团TV / 宿主其它面板同一套，换主题自动跟着变）：
+     * 页面用 bg-base，卡片用 bg-layer-1 + border-l1，输入框 bg-layer-1 + radius-sm，
+     * 主按钮用「反色填充」（label-primary 底 + bg-base 字），状态色走 state-*。
+     */
     const colors = {
       border: 'var(--dsw-alias-border-l1)',
+      border2: 'var(--dsw-alias-border-l2)',
       layer: 'var(--dsw-alias-bg-layer-1)',
+      layer2: 'var(--dsw-alias-bg-layer-2)',
       base: 'var(--dsw-alias-bg-base)',
       primary: 'var(--dsw-alias-label-primary)',
       secondary: 'var(--dsw-alias-label-secondary)',
+      tertiary: 'var(--dsw-alias-label-tertiary)',
+      dimmed: 'var(--dsw-alias-label-dimmed)',
       accent: 'var(--dsw-alias-brand-primary, #3b6ea5)',
+      success: 'var(--dsw-alias-state-success-primary, #4caf7d)',
+      error: 'var(--dsw-alias-state-error-primary, #e5625e)',
+      warn: 'var(--dsw-alias-state-warn-primary, #e0a342)',
+      hover: 'var(--dsw-alias-interactive-bg-hover, rgba(255,255,255,.05))',
+      radiusSm: 'var(--dsw-radius-sm, 6px)',
+      radiusMd: 'var(--dsw-radius-md, 10px)',
+      radiusLg: 'var(--dsw-radius-lg, 14px)',
+      shadow1: 'var(--dsw-shadow-lv1, 0 1px 2px rgba(0,0,0,.24))',
+      shadow3: 'var(--dsw-shadow-lv3, 0 16px 44px rgba(0,0,0,.42))',
     }
 
     const styles = {
@@ -307,37 +325,92 @@ window.__ModuleLoader__.load({
         display: 'flex',
         flexWrap: 'wrap',
         alignItems: 'center',
-        gap: '8px',
-        padding: '12px 16px',
+        gap: '10px',
+        padding: '14px 18px 10px',
+      },
+      title: { margin: 0, fontSize: '15px', fontWeight: 650, marginRight: '2px' },
+      subtitle: { fontSize: '12px', color: colors.tertiary },
+      /** 页签条：下划线式（沿用团团TV 的分段导航语言，不用药丸）。 */
+      tabStrip: {
+        display: 'flex',
+        alignItems: 'stretch',
+        gap: '22px',
+        padding: '0 18px',
         borderBottom: `1px solid ${colors.border}`,
       },
-      title: { margin: 0, fontSize: '15px', fontWeight: 600, marginRight: '4px' },
-      subtitle: { fontSize: '12px', color: colors.secondary },
+      tab: {
+        height: '38px',
+        display: 'inline-flex',
+        alignItems: 'center',
+        fontSize: '13px',
+        color: colors.tertiary,
+        background: 'none',
+        border: 'none',
+        padding: 0,
+        cursor: 'pointer',
+        fontFamily: 'inherit',
+      },
+      tabOn: {
+        height: '38px',
+        display: 'inline-flex',
+        alignItems: 'center',
+        fontSize: '13px',
+        color: colors.primary,
+        background: 'none',
+        border: 'none',
+        padding: 0,
+        cursor: 'pointer',
+        fontFamily: 'inherit',
+        boxShadow: `inset 0 -2px 0 ${colors.primary}`,
+      },
+      /** 主按钮：反色填充（label-primary 底 + bg-base 字），和团团TV 一致。 */
       button: {
         border: `1px solid ${colors.border}`,
-        borderRadius: '8px',
-        background: colors.layer,
+        borderRadius: colors.radiusSm,
+        background: 'transparent',
         color: colors.primary,
-        fontSize: '12px',
-        padding: '5px 10px',
+        fontSize: '13px',
+        padding: '5px 12px',
         cursor: 'pointer',
+        transition: 'background .15s, border-color .15s',
       },
       buttonPrimary: {
-        border: `1px solid ${colors.accent}`,
-        borderRadius: '8px',
-        background: colors.accent,
-        color: '#fff',
+        border: '1px solid transparent',
+        borderRadius: colors.radiusSm,
+        background: colors.primary,
+        color: colors.base,
+        fontSize: '13px',
+        fontWeight: 600,
+        padding: '5px 12px',
+        cursor: 'pointer',
+        transition: 'background .15s, opacity .15s',
+      },
+      buttonSmall: {
+        border: `1px solid ${colors.border}`,
+        borderRadius: colors.radiusSm,
+        background: 'transparent',
+        color: colors.primary,
         fontSize: '12px',
-        padding: '5px 10px',
+        padding: '3px 9px',
+        cursor: 'pointer',
+      },
+      buttonSmallPrimary: {
+        border: '1px solid transparent',
+        borderRadius: colors.radiusSm,
+        background: colors.primary,
+        color: colors.base,
+        fontSize: '12px',
+        fontWeight: 600,
+        padding: '3px 9px',
         cursor: 'pointer',
       },
       buttonDanger: {
-        border: '1px solid #c0504d',
-        borderRadius: '8px',
+        border: `1px solid ${colors.border}`,
+        borderRadius: colors.radiusSm,
         background: 'transparent',
-        color: '#c0504d',
+        color: colors.error,
         fontSize: '12px',
-        padding: '5px 10px',
+        padding: '3px 9px',
         cursor: 'pointer',
       },
       input: {
@@ -382,8 +455,8 @@ window.__ModuleLoader__.load({
       groupCount: { fontSize: '11px', color: colors.secondary },
       grid: { display: 'flex', flexWrap: 'wrap', gap: '10px' },
       empty: {
-        border: `1px dashed ${colors.border}`,
-        borderRadius: '10px',
+        border: `1px dashed ${colors.border2}`,
+        borderRadius: colors.radiusMd,
         padding: '14px',
         fontSize: '12px',
         color: colors.secondary,
@@ -391,27 +464,70 @@ window.__ModuleLoader__.load({
       card: {
         width: '150px',
         border: `1px solid ${colors.border}`,
-        borderRadius: '10px',
+        borderRadius: colors.radiusMd,
         background: colors.layer,
         overflow: 'hidden',
         cursor: 'pointer',
+        transition: 'border-color .15s, transform .15s',
       },
       cardOn: {
         width: '150px',
         border: `2px solid ${colors.accent}`,
-        borderRadius: '10px',
+        borderRadius: colors.radiusMd,
         background: colors.layer,
         overflow: 'hidden',
         cursor: 'pointer',
       },
-      cardImage: { width: '100%', height: '140px', objectFit: 'cover', display: 'block', background: '#2a2a2e' },
-      cardBody: { padding: '6px 8px', display: 'flex', flexDirection: 'column', gap: '4px' },
-      cardName: { fontSize: '12px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
-      cardMeta: { fontSize: '10px', color: colors.secondary, display: 'flex', justifyContent: 'space-between', gap: '4px' },
+      cardImage: { width: '100%', height: '140px', objectFit: 'cover', display: 'block', background: colors.layer2 },
+      cardBody: { padding: '6px 10px 10px', display: 'flex', flexDirection: 'column', gap: '6px' },
+      cardName: { fontSize: '13px', fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
+      cardMeta: { fontSize: '11px', color: colors.tertiary, display: 'flex', justifyContent: 'space-between', gap: '4px' },
+      /** 模型卡底部的操作条（细上边框 + 与卡片同底色）。 */
+      cardFoot: {
+        display: 'flex',
+        alignItems: 'center',
+        gap: '8px',
+        padding: '8px 10px',
+        borderTop: `1px solid ${colors.border}`,
+      },
+      /** 能力小块（替代一长串句子，扫一眼就知道能不能这么用）。 */
+      capChips: { display: 'flex', flexWrap: 'wrap', gap: '4px' },
+      capChip: {
+        fontSize: '11px',
+        color: colors.secondary,
+        border: `1px solid ${colors.border}`,
+        borderRadius: '4px',
+        background: colors.layer2,
+        padding: '1px 6px',
+      },
+      /** 状态胶囊（成功 / 失败 / 中性）。 */
+      pill: (kind) => ({
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: '4px',
+        fontSize: '11px',
+        borderRadius: '999px',
+        padding: '1px 8px',
+        border: `1px solid ${kind === 'ok' ? 'color-mix(in srgb, ' + colors.success + ' 35%, transparent)' : kind === 'err' ? 'color-mix(in srgb, ' + colors.error + ' 35%, transparent)' : colors.border}`,
+        color: kind === 'ok' ? colors.success : kind === 'err' ? colors.error : colors.tertiary,
+        background: kind === 'ok' ? 'color-mix(in srgb, ' + colors.success + ' 8%, transparent)' : kind === 'err' ? 'color-mix(in srgb, ' + colors.error + ' 8%, transparent)' : 'transparent',
+      }),
+      /** 底部说明条（密钥怎么存 / 错误怎么分类）。 */
+      footerBar: {
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: '10px',
+        padding: '9px 18px',
+        borderTop: `1px solid ${colors.border}`,
+        fontSize: '12px',
+        color: colors.dimmed,
+        flex: 'none',
+      },
       tagPill: {
         fontSize: '10px',
         border: `1px solid ${colors.border}`,
-        borderRadius: '999px',
+        borderRadius: '4px',
         padding: '0 6px',
         color: colors.secondary,
       },
@@ -427,24 +543,24 @@ window.__ModuleLoader__.load({
         background: colors.layer,
       },
       banner: (kind) => ({
-        margin: '8px 16px',
+        margin: '8px 18px',
         padding: '8px 12px',
-        borderRadius: '8px',
+        borderRadius: colors.radiusSm,
         fontSize: '12px',
-        border: `1px solid ${kind === 'error' ? '#c0504d' : colors.border}`,
-        color: kind === 'error' ? '#c0504d' : colors.secondary,
-        background: colors.layer,
+        border: `1px solid ${kind === 'error' ? 'color-mix(in srgb, ' + colors.error + ' 30%, transparent)' : colors.border}`,
+        color: kind === 'error' ? colors.error : colors.secondary,
+        background: kind === 'error' ? 'color-mix(in srgb, ' + colors.error + ' 6%, transparent)' : colors.layer,
       }),
       drawer: {
         position: 'fixed',
         top: 0,
         right: 0,
         bottom: 0,
-        width: '420px',
-        maxWidth: '92vw',
+        width: '520px',
+        maxWidth: '94vw',
         background: colors.base,
         borderLeft: `1px solid ${colors.border}`,
-        boxShadow: '-8px 0 24px rgba(0,0,0,.18)',
+        boxShadow: colors.shadow3,
         display: 'flex',
         flexDirection: 'column',
         zIndex: 40,
@@ -453,10 +569,57 @@ window.__ModuleLoader__.load({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
-        padding: '12px 14px',
+        gap: '12px',
+        padding: '14px 18px 10px',
         borderBottom: `1px solid ${colors.border}`,
       },
-      drawerBody: { flex: '1 1 auto', overflow: 'auto', padding: '12px 14px' },
+      drawerFoot: {
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: '10px',
+        padding: '12px 18px',
+        borderTop: `1px solid ${colors.border}`,
+      },
+      /** 表单字段：12px 标签 + layer-1 输入框 + radius-sm（与团团TV 设置卡同口径）。 */
+      field: { display: 'flex', flexDirection: 'column', gap: '4px' },
+      fieldLabel: { fontSize: '12px', color: colors.secondary },
+      drawerBody: { flex: '1 1 auto', overflow: 'auto', padding: '14px 18px 18px', display: 'flex', flexDirection: 'column', gap: '12px' },
+      /** 参考图选择块（方形缩略图 + 槽位小字，选中用品牌色描边）。 */
+      refPick: {
+        width: '88px',
+        border: `1px solid ${colors.border}`,
+        borderRadius: colors.radiusSm,
+        background: colors.layer,
+        overflow: 'hidden',
+        cursor: 'pointer',
+      },
+      refPickOn: {
+        width: '88px',
+        border: `1px solid ${colors.accent}`,
+        borderRadius: colors.radiusSm,
+        background: colors.layer,
+        overflow: 'hidden',
+        cursor: 'pointer',
+        boxShadow: `inset 0 0 0 1px ${colors.accent}`,
+      },
+      refPickImage: {
+        width: '100%',
+        aspectRatio: '1 / 1',
+        objectFit: 'cover',
+        display: 'block',
+        background: colors.layer2,
+      },
+      /** 出图结果（3:4 竖图，和穿搭场景的实际比例一致）。 */
+      resultImage: {
+        width: '150px',
+        aspectRatio: '3 / 4',
+        objectFit: 'cover',
+        borderRadius: colors.radiusMd,
+        border: `1px solid ${colors.border}`,
+        background: colors.layer2,
+        display: 'block',
+      },
       tagRow: {
         display: 'flex',
         alignItems: 'center',
@@ -1317,6 +1480,32 @@ window.__ModuleLoader__.load({
       throw new Error(`等了 ${Math.round(timeoutMs / 1000)} 秒还有任务没结束；去任务列表看一眼，别重复提交`)
     }
 
+    /** 协议族短名（卡片上的小胶囊）。 */
+    const FAMILY_SHORT = {
+      mock: 'mock',
+      'openai-images': 'OpenAI Images',
+      seedream: 'Seedream',
+      nanobanana: 'nanobanana',
+      'openai-compatible': '其他兼容',
+    }
+
+    /**
+     * 能力声明 → 小块标签（替代一长串句子：扫一眼就知道能不能这么用）。
+     * @param {any} capability
+     * @returns {string[]}
+     */
+    function capabilityChips(capability) {
+      if (capability === null || capability === undefined) return []
+      const styleLabel = { ratio: '比例', wh_px: '像素', tier: '档位' }[capability.sizeStyle] ?? capability.sizeStyle
+      const chips = [capability.text2img === true ? '文生图' : '仅图生图']
+      chips.push(capability.refMax > 0 ? `参考图 ≤${capability.refMax}` : '不吃参考图')
+      if (capability.multiRef === true) chips.push('多图')
+      if (capability.mask === true) chips.push('mask')
+      chips.push(`一次 ≤${capability.maxCount}`)
+      chips.push(`尺寸：${styleLabel}`)
+      return chips
+    }
+
     /** 顶部两个页签（图库 / 渠道）。 */
     function StudioPanel() {
       const [tab, setTab] = useState('gallery')
@@ -1325,21 +1514,9 @@ window.__ModuleLoader__.load({
         { style: { display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0, minWidth: 0 } },
         h(
           'div',
-          { style: { display: 'flex', gap: '6px', padding: '10px 16px 0', borderBottom: `1px solid ${colors.border}` } },
-          h(
-            'button',
-            {
-              type: 'button',
-              style: tab === 'gallery' ? styles.chipOn : styles.chip,
-              onClick: () => setTab('gallery'),
-            },
-            '图库',
-          ),
-          h(
-            'button',
-            { type: 'button', style: tab === 'channels' ? styles.chipOn : styles.chip, onClick: () => setTab('channels') },
-            '渠道',
-          ),
+          { style: styles.tabStrip },
+          h('button', { type: 'button', style: tab === 'gallery' ? styles.tabOn : styles.tab, onClick: () => setTab('gallery') }, '图库'),
+          h('button', { type: 'button', style: tab === 'channels' ? styles.tabOn : styles.tab, onClick: () => setTab('channels') }, '渠道'),
           h('span', { style: { ...styles.small, alignSelf: 'center', marginLeft: 'auto' } }, tab === 'gallery' ? '素材与标签' : '平台 / 密钥 / 模型与试出图'),
         ),
         tab === 'gallery' ? h(GalleryPanel) : h(ChannelPanel),
@@ -1347,35 +1524,46 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 一个模型一张小卡：能力声明 + 试出图入口。
-     * @param {{ channel: any, model: any, onTry: (channel: any, model: any) => void, onEdit: (channel: any) => void }} props
+     * 一个模型一张卡：协议族胶囊 + 能力小块 + 底部试出图。
+     * @param {{ channel: any, model: any, onTry: (channel: any, model: any) => void }} props
      */
     function ChannelCard(props) {
       const channel = props.channel
       const model = props.model
+      const chips = capabilityChips(model.capability)
       return h(
         'div',
-        { style: { ...styles.card, width: '230px', cursor: 'default' } },
+        { style: { ...styles.card, width: 'auto', cursor: 'default' } },
         h(
           'div',
-          { style: { ...styles.cardBody, gap: '6px' } },
+          { style: { display: 'flex', alignItems: 'center', gap: '8px', padding: '10px 12px 0' } },
+          h('span', { style: styles.pill('mute') }, FAMILY_SHORT[model.family] ?? model.family),
+        ),
+        h(
+          'div',
+          { style: { ...styles.cardBody, padding: '6px 12px 10px' } },
           h('div', { style: styles.cardName, title: model.id }, model.id),
-          h('div', { style: styles.small }, model.capabilityNote),
           h(
             'div',
-            { style: { display: 'flex', gap: '6px' } },
-            h(
-              'button',
-              {
-                type: 'button',
-                style: channel.usable ? styles.buttonPrimary : styles.button,
-                disabled: !channel.usable,
-                title: channel.usable ? '用这个模型出一张图' : '这个渠道还没配密钥',
-                onClick: () => props.onTry(channel, model),
-              },
-              '试出图',
-            ),
+            { style: styles.capChips },
+            chips.map((chip) => h('span', { key: chip, style: styles.capChip }, chip)),
           ),
+        ),
+        h(
+          'div',
+          { style: styles.cardFoot },
+          h(
+            'button',
+            {
+              type: 'button',
+              style: channel.usable ? styles.buttonSmallPrimary : styles.buttonSmall,
+              disabled: !channel.usable,
+              title: channel.usable ? '用这个模型出一张图' : '这个渠道还没配密钥',
+              onClick: () => props.onTry(channel, model),
+            },
+            '试出图',
+          ),
+          channel.usable ? null : h('span', { style: styles.small }, '未配密钥'),
         ),
       )
     }
@@ -1491,13 +1679,17 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { style: styles.header },
-          h('h2', { style: styles.title }, '渠道'),
-          h('span', { style: styles.subtitle }, `并发 ${snapshot.concurrency} · ${snapshot.retryNote}`),
           h(
             'div',
-            { style: { marginLeft: 'auto', display: 'flex', gap: '6px' } },
+            { style: { display: 'flex', alignItems: 'baseline', gap: '10px', minWidth: 0 } },
+            h('h2', { style: styles.title }, '渠道'),
+            h('span', { style: styles.subtitle }, `${snapshot.channels.length} 个平台 · 并发 ${snapshot.concurrency} · 只有 timeout / upstream 重试 1 次`),
+          ),
+          h(
+            'div',
+            { style: { marginLeft: 'auto', display: 'flex', gap: '8px' } },
             h('button', { type: 'button', style: styles.buttonPrimary, onClick: () => setEditing({ channel: null }) }, '＋ 新增平台'),
-            h('button', { type: 'button', style: styles.button, disabled: busy, onClick: runMockStress }, busy ? '压测中…' : '跑 mock 验收（并发 2 × 10 次）'),
+            h('button', { type: 'button', style: styles.button, disabled: busy, onClick: runMockStress }, busy ? '压测中…' : '跑 mock 验收'),
             h('button', { type: 'button', style: styles.button, onClick: () => void reload() }, '刷新'),
           ),
         ),
@@ -1505,27 +1697,27 @@ window.__ModuleLoader__.load({
         error === '' ? null : h('div', { style: styles.banner('error') }, error),
         h(
           'div',
-          { style: styles.body },
+          { style: { ...styles.body, display: 'flex', flexDirection: 'column', gap: '22px', paddingBottom: '16px' } },
           snapshot.channels.map((channel) => {
             const test = tests[channel.id]
             return h(
               'div',
-              { key: channel.id, style: styles.group },
+              { key: channel.id, style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
               h(
                 'div',
                 { style: { ...styles.groupHead, flexWrap: 'wrap' } },
                 h('span', { style: styles.groupTitle }, channel.name),
-                h(
-                  'span',
-                  { style: styles.small },
-                  channel.isMock ? '内置 · 不联网 · 不花钱' : `${channel.endpoint} · key ${channel.keyMasked || '未配置'}`,
-                ),
-                channel.enabled === false ? h('span', { style: styles.small }, '（已停用）') : null,
+                channel.isMock
+                  ? h('span', { style: styles.pill('mute') }, '不联网 · 不花钱')
+                  : h('span', { style: styles.small }, channel.endpoint),
+                channel.isMock ? null : h('span', { style: { ...styles.capChip, fontFamily: 'ui-monospace, Consolas, monospace' } }, channel.keyMasked || '未配置密钥'),
+                channel.enabled === false ? h('span', { style: styles.pill('mute') }, '已停用') : null,
+                test === undefined ? null : h('span', { style: styles.pill(test.ok ? 'ok' : 'err') }, test.ok ? '已连通' : test.kind ?? '连不通'),
                 h(
                   'div',
-                  { style: { marginLeft: 'auto', display: 'flex', gap: '6px' } },
-                  h('button', { type: 'button', style: styles.button, onClick: () => void testChannel(channel) }, '测试连通性'),
-                  channel.isMock ? null : h('button', { type: 'button', style: styles.button, onClick: () => setEditing({ channel }) }, '编辑'),
+                  { style: { marginLeft: 'auto', display: 'flex', gap: '8px' } },
+                  h('button', { type: 'button', style: styles.buttonSmall, onClick: () => void testChannel(channel) }, '测试连通性'),
+                  channel.isMock ? null : h('button', { type: 'button', style: styles.buttonSmall, onClick: () => setEditing({ channel }) }, '编辑'),
                   channel.isMock ? null : h('button', { type: 'button', style: styles.buttonDanger, onClick: () => void removeChannel(channel) }, '删除'),
                 ),
               ),
@@ -1533,12 +1725,12 @@ window.__ModuleLoader__.load({
                 ? null
                 : h(
                     'div',
-                    { style: styles.banner(test.ok ? 'info' : 'error') },
-                    `${test.ok ? '✅' : '⚠️'} ${test.message}${test.suggestion ? `（${test.suggestion}）` : ''}`,
+                    { style: { ...styles.banner(test.ok ? 'info' : 'error'), margin: 0 } },
+                    `${test.message}${test.suggestion ? `（${test.suggestion}）` : ''}`,
                   ),
               h(
                 'div',
-                { style: styles.grid },
+                { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: '12px' } },
                 channel.models.map((model) =>
                   h(ChannelCard, {
                     key: `${channel.id}:${model.id}`,
@@ -1552,22 +1744,22 @@ window.__ModuleLoader__.load({
           }),
           h(
             'div',
-            { style: styles.group },
+            { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
             h(
               'div',
               { style: styles.groupHead },
               h('span', { style: styles.groupTitle }, '最近的出图'),
-              h('span', { style: styles.small }, `${jobs.length} 条`),
+              h('span', { style: styles.groupCount }, `${jobs.length} 条`),
             ),
             jobs.length === 0
               ? h('div', { style: styles.empty }, '还没有出过图：点任意模型的「试出图」试试')
               : jobs.map((job) =>
                   h(
                     'div',
-                    { key: job.id, style: { ...styles.tagRow, alignItems: 'flex-start', gap: '10px' } },
+                    { key: job.id, style: { display: 'flex', alignItems: 'flex-start', gap: '12px', padding: '10px 0', borderBottom: `1px solid ${colors.border}` } },
                     h(
                       'div',
-                      { style: { flex: '1 1 auto', display: 'flex', flexDirection: 'column', gap: '2px' } },
+                      { style: { flex: '1 1 auto', minWidth: 0, display: 'flex', flexDirection: 'column', gap: '3px' } },
                       h('span', { style: styles.rowName }, `${job.channelName} / ${job.modelId}${job.prompt ? ` · ${job.prompt.slice(0, 40)}` : ''}`),
                       h('span', { style: styles.small }, jobStatusText(job)),
                       (job.notes ?? []).map((note, index) => h('span', { key: index, style: styles.small }, `· ${note}`)),
@@ -1577,16 +1769,23 @@ window.__ModuleLoader__.load({
                     ),
                     h(
                       'div',
-                      { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
+                      { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', flex: 'none' } },
+                      h('span', { style: styles.pill(job.status === 'succeeded' ? 'ok' : job.status === 'failed' ? 'err' : 'mute') }, job.status === 'succeeded' ? '成功' : job.status === 'failed' ? job.error?.kind ?? '失败' : job.status),
                       (job.files ?? []).map((file) =>
                         h('a', { key: file.file, href: file.url, target: '_blank', rel: 'noreferrer' },
-                          h('img', { src: file.url, alt: file.file, style: { width: '64px', height: '64px', objectFit: 'cover', borderRadius: '8px' } }),
+                          h('img', { src: file.url, alt: file.file, style: { width: '44px', height: '44px', objectFit: 'cover', borderRadius: colors.radiusSm, border: `1px solid ${colors.border}` } }),
                         ),
                       ),
                     ),
                   ),
                 ),
           ),
+        ),
+        h(
+          'div',
+          { style: styles.footerBar },
+          h('span', {}, '密钥只存本机 channels.json（0600），界面只显示脱敏值'),
+          h('span', {}, 'auth / quota / unsupported / policy 不重试 · timeout / upstream 重试 1 次'),
         ),
         editing === null ? null : h(ChannelFormDrawer, {
           channel: editing.channel,
@@ -1686,21 +1885,22 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { style: styles.drawerHead },
-          h('strong', { style: { fontSize: '13px' } }, isNew ? '新增平台' : `编辑：${props.channel.name}`),
-          h('button', { type: 'button', style: styles.button, onClick: props.onClose }, '关闭'),
+          h('span', { style: { fontSize: '14px', fontWeight: 650 } }, isNew ? '新增平台' : `编辑 · ${props.channel.name}`),
+          h('button', { type: 'button', style: { ...styles.buttonSmall, marginLeft: 'auto' }, onClick: props.onClose }, '关闭'),
         ),
         h(
           'div',
           { style: styles.drawerBody },
-          error === '' ? null : h('div', { style: styles.banner('error') }, error),
-          h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
-            h('label', { style: styles.small }, '渠道名'),
+          h('div', { style: { ...styles.banner('info'), margin: 0 } }, '密钥只写进本机 channels.json（权限 0600）；保存后界面只显示 sk-****9f3c 这样的脱敏值。'),
+          error === '' ? null : h('div', { style: { ...styles.banner('error'), margin: 0 } }, error),
+          h('div', { style: styles.field },
+            h('label', { style: styles.fieldLabel }, '渠道名'),
             h('input', { style: styles.input, value: name, placeholder: '我的 OpenAI 代理', onChange: (event) => setName(event.target.value) }),
-            h('label', { style: styles.small }, 'endpoint（含 /v1，例如 https://api.openai.com/v1）'),
-            h('input', { style: styles.input, value: endpoint, placeholder: 'https://…', onChange: (event) => setEndpoint(event.target.value) }),
-            h('label', { style: styles.small }, isNew ? 'api key（只存本机，界面只显示脱敏值）' : `api key（留空＝不改；现在是 ${props.channel.keyMasked || '未配置'}）`),
+            h('label', { style: { ...styles.fieldLabel, marginTop: '8px' } }, 'endpoint（含 /v1，例如 https://api.openai.com/v1）'),
+            h('input', { style: { ...styles.input, fontFamily: 'ui-monospace, Consolas, monospace' }, value: endpoint, placeholder: 'https://…', onChange: (event) => setEndpoint(event.target.value) }),
+            h('label', { style: { ...styles.fieldLabel, marginTop: '8px' } }, isNew ? 'api key（只存本机，界面只显示脱敏值）' : `api key（留空＝不改；现在是 ${props.channel.keyMasked || '未配置'}）`),
             h('input', {
-              style: styles.input,
+              style: { ...styles.input, fontFamily: 'ui-monospace, Consolas, monospace' },
               type: 'password',
               value: key,
               placeholder: isNew ? 'sk-…' : '不填就保持原值',
@@ -1708,9 +1908,9 @@ window.__ModuleLoader__.load({
               onChange: (event) => setKey(event.target.value),
             }),
           ),
-          h('div', { style: { ...styles.groupHead, marginTop: '14px' } },
+          h('div', { style: { ...styles.groupHead, marginTop: '4px' } },
             h('span', { style: styles.groupTitle }, '模型目录'),
-            h('span', { style: styles.small }, '同一平台可以有多个模型，能力可以逐个改'),
+            h('span', { style: styles.groupCount }, '同一平台可以有多个模型，能力可以逐个改'),
           ),
           rows.map((row, index) =>
             h(
@@ -1800,12 +2000,12 @@ window.__ModuleLoader__.load({
           ),
           h(
             'div',
-            { style: { display: 'flex', gap: '6px', marginTop: '10px' } },
+            { style: { display: 'flex', gap: '8px' } },
             h(
               'button',
               {
                 type: 'button',
-                style: styles.button,
+                style: styles.buttonSmall,
                 onClick: () =>
                   setRows((previous) => [
                     ...previous,
@@ -1814,9 +2014,18 @@ window.__ModuleLoader__.load({
               },
               '＋ 加一个模型',
             ),
+          ),
+        ),
+        h(
+          'div',
+          { style: styles.drawerFoot },
+          h('span', { style: styles.small }, '跑不通先点「测试连通性」——它只调 /models，不花生图额度'),
+          h(
+            'span',
+            { style: { display: 'flex', gap: '8px' } },
+            h('button', { type: 'button', style: styles.buttonSmall, onClick: props.onClose }, '取消'),
             h('button', { type: 'button', style: styles.buttonPrimary, disabled: saving, onClick: () => void save() }, saving ? '保存中…' : '保存'),
           ),
-          h('div', { style: { ...styles.small, marginTop: '12px' } }, '提示：跑不通的时候先点「测试连通性」——它会调 /models，不花生图额度。'),
         ),
       )
     }
@@ -1901,17 +2110,22 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { style: styles.drawerHead },
-          h('strong', { style: { fontSize: '13px' } }, `试出图：${props.channel.name} / ${props.model.id}`),
-          h('button', { type: 'button', style: styles.button, onClick: props.onClose }, '关闭'),
+          h('span', { style: { fontSize: '14px', fontWeight: 650 } }, `试出图 · ${props.model.id}`),
+          h('span', { style: styles.small }, props.channel.name),
+          h('button', { type: 'button', style: { ...styles.buttonSmall, marginLeft: 'auto' }, onClick: props.onClose }, '关闭'),
         ),
         h(
           'div',
           { style: styles.drawerBody },
-          h('div', { style: styles.small }, props.model.capabilityNote),
-          h('div', { style: { ...styles.banner('info'), margin: '8px 0' } }, limitHint),
-          error === '' ? null : h('div', { style: styles.banner('error') }, error),
-          h('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px' } },
-            h('label', { style: styles.small }, '提示词'),
+          h(
+            'div',
+            { style: styles.capChips },
+            capabilityChips(capability).map((chip) => h('span', { key: chip, style: styles.capChip }, chip)),
+          ),
+          h('div', { style: { ...styles.banner('info'), margin: 0 } }, limitHint),
+          error === '' ? null : h('div', { style: { ...styles.banner('error'), margin: 0 } }, error),
+          h('div', { style: styles.field },
+            h('label', { style: styles.fieldLabel }, '提示词'),
             h('textarea', {
               style: { ...styles.input, minHeight: '64px', resize: 'vertical' },
               value: prompt,
@@ -1949,28 +2163,28 @@ window.__ModuleLoader__.load({
               ? h('div', { style: styles.empty }, '图库里还没有素材：先去「图库」页签导几张图')
               : h(
                   'div',
-                  { style: styles.grid },
+                  { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, 88px)', gap: '8px' } },
                   assets.slice(0, 24).map((asset) =>
                     h(
                       'div',
                       {
                         key: asset.id,
-                        style: picked.includes(asset.id) ? { ...styles.cardOn, width: '92px' } : { ...styles.card, width: '92px' },
+                        style: picked.includes(asset.id) ? styles.refPickOn : styles.refPick,
                         onClick: () => togglePick(asset.id),
                       },
                       h('img', {
                         src: `${API.assetFile}?id=${encodeURIComponent(asset.id)}&which=thumb`,
                         alt: asset.fileName ?? asset.id,
-                        style: { ...styles.cardImage, height: '72px' },
+                        style: styles.refPickImage,
                       }),
-                      h('div', { style: { ...styles.cardBody, padding: '4px 6px' } }, h('div', { style: styles.small }, asset.slot)),
+                      h('div', { style: { padding: '4px 6px', borderTop: `1px solid ${colors.border}` } }, h('div', { style: styles.small }, asset.slot)),
                     ),
                   ),
                 ),
-          overLimit ? h('div', { style: styles.banner('error') }, limitHint) : null,
+          overLimit ? h('div', { style: { ...styles.banner('error'), margin: 0 } }, limitHint) : null,
           h(
             'div',
-            { style: { display: 'flex', gap: '6px', marginTop: '12px' } },
+            { style: { display: 'flex', gap: '8px', alignItems: 'center' } },
             h(
               'button',
               {
@@ -1987,8 +2201,14 @@ window.__ModuleLoader__.load({
             ? null
             : h(
                 'div',
-                { style: { marginTop: '14px' } },
-                h('div', { style: isJobActive(job) ? styles.banner('info') : styles.banner(job.status === 'succeeded' ? 'info' : 'error') }, jobStatusText(job)),
+                { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
+                h(
+                  'div',
+                  { style: { ...styles.banner(job.status === 'succeeded' || isJobActive(job) ? 'info' : 'error'), margin: 0 } },
+                  h('span', { style: styles.pill(isJobActive(job) ? 'mute' : job.status === 'succeeded' ? 'ok' : 'err') }, job.status === 'succeeded' ? '成功' : isJobActive(job) ? '进行中' : job.error?.kind ?? '失败'),
+                  ' ',
+                  jobStatusText(job),
+                ),
                 (job.notes ?? []).map((note, index) => h('div', { key: index, style: styles.small }, `· ${note}`)),
                 job.status === 'failed' && job.error?.suggestion
                   ? h('div', { style: styles.small }, `建议：${job.error.suggestion}（共尝试 ${(job.attempts ?? []).length} 次）`)
@@ -1998,18 +2218,20 @@ window.__ModuleLoader__.load({
                   : null,
                 h(
                   'div',
-                  { style: { ...styles.grid, marginTop: '8px' } },
+                  { style: { display: 'flex', flexWrap: 'wrap', gap: '10px' } },
                   (job.files ?? []).map((file) =>
                     h('a', { key: file.file, href: file.url, target: '_blank', rel: 'noreferrer', title: '打开原图' },
-                      h('img', {
-                        src: file.url,
-                        alt: file.file,
-                        style: { width: '150px', height: '150px', objectFit: 'cover', borderRadius: '8px', border: `1px solid ${colors.border}` },
-                      }),
+                      h('img', { src: file.url, alt: file.file, style: styles.resultImage }),
                     ),
                   ),
                 ),
               ),
+        ),
+        h(
+          'div',
+          { style: styles.drawerFoot },
+          h('span', { style: styles.small }, 'auth / quota / unsupported / policy 不重试'),
+          h('span', { style: styles.small }, 'timeout / upstream 重试 1 次'),
         ),
       )
     }

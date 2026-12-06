@@ -1525,6 +1525,23 @@ window.__ModuleLoader__.load({
       return options
     }
 
+    /** 槽位短名：参考图缩略图下面那行小字（哪张是人、哪张是衣服，一眼看得出）。 */
+    const SLOT_SHORT = {
+      'product.top': '上装',
+      'product.bottom': '下装',
+      'product.outer': '外套',
+      'product.hat': '帽子',
+      'product.socks': '袜子',
+      'product.shoes': '鞋子',
+      'product.bag': '包',
+      'product.accessory': '配件',
+      'person.face': '正脸',
+      'person.pose': '全身照',
+      'scene.env': '环境',
+      'style.ref': '参考',
+      output: '结果',
+    }
+
     /** 顶部两个页签（图库 / 生图）。 */
     function StudioPanel() {
       const [tab, setTab] = useState('gallery')
@@ -1942,7 +1959,9 @@ window.__ModuleLoader__.load({
               h(
                 'div',
                 { style: { display: 'flex', alignItems: 'center', gap: '6px' } },
-                h('label', { style: styles.fieldLabel }, `参考图 ${picked.length}/${refMax}`),
+                h('label', { style: styles.fieldLabel }, '参考图'),
+                h('span', { style: styles.small }, `已选 ${picked.length} 张`),
+                h('span', { style: { ...styles.small, color: picked.length > refMax ? colors.error : colors.dimmed } }, `（上限 ${refMax}）`),
                 // 从本机导入：入库（槽位 style.ref）并自动选中，省得来回切到「图库」再回来
                 h(
                   'label',
@@ -1961,20 +1980,38 @@ window.__ModuleLoader__.load({
                   }),
                 ),
               ),
-              assets.length === 0
-                ? h('div', { style: styles.empty }, '还没有素材：点上面的「＋ 导入图片」，或者去「图库」页签导')
-                : h(
-                    'div',
-                    { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, 64px)', gap: '6px', maxHeight: '168px', overflow: 'auto' } },
-                    assets.slice(0, 40).map((asset) =>
-                      h(
-                        'div',
-                        { key: asset.id, style: picked.includes(asset.id) ? { ...styles.refPickOn, width: '64px' } : styles.refPick, onClick: () => togglePick(asset.id), title: asset.fileName ?? asset.id },
-                        h('img', { src: `${API.assetFile}?id=${encodeURIComponent(asset.id)}&which=thumb`, alt: asset.fileName ?? asset.id, style: styles.refPickImage }),
+              h(
+                'div',
+                {
+                  style: { display: 'flex', flexDirection: 'column', gap: '6px' },
+                  onDragOver: (event) => event.preventDefault(),
+                  onDrop: (event) => {
+                    event.preventDefault()
+                    void importRefs([...(event.dataTransfer?.files ?? [])])
+                  },
+                },
+                assets.length === 0
+                  ? h('div', { style: styles.empty }, '还没有素材：点「＋ 导入图片」，或直接把图拖到这里')
+                  : h(
+                      'div',
+                      { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, 64px)', gap: '6px', maxHeight: '188px', overflow: 'auto' } },
+                      assets.slice(0, 40).map((asset) =>
+                        h(
+                          'div',
+                          {
+                            key: asset.id,
+                            style: picked.includes(asset.id) ? styles.refPickOn : styles.refPick,
+                            onClick: () => togglePick(asset.id),
+                            title: `${asset.fileName ?? asset.id} · ${asset.slot}`,
+                          },
+                          h('img', { src: `${API.assetFile}?id=${encodeURIComponent(asset.id)}&which=thumb`, alt: asset.fileName ?? asset.id, style: styles.refPickImage }),
+                          // 和原型一样：缩略图下面标出槽位（哪张是人、哪张是衣服，一眼看得出）
+                          h('div', { style: { padding: '2px 4px', fontSize: '10px', color: picked.includes(asset.id) ? colors.primary : colors.dimmed, borderTop: `1px solid ${colors.border}`, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, SLOT_SHORT[asset.slot] ?? asset.slot),
+                        ),
                       ),
                     ),
-                  ),
-              overLimit ? h('span', { style: { ...styles.small, color: colors.error } }, refMax === 0 ? '这个模型只能文生图，不能给参考图' : `这个模型最多 ${refMax} 张参考图，先去掉几张`) : null,
+                overLimit ? h('span', { style: { ...styles.small, color: colors.error } }, refMax === 0 ? '这个模型只能文生图，不能给参考图' : `这个模型最多 ${refMax} 张参考图，先去掉几张`) : null,
+              ),
             ),
             h(
               'button',

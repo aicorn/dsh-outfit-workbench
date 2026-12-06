@@ -252,7 +252,8 @@ test('plugin: 渠道页签的组件能在假 React 里渲染出来（不崩、�
     render(React.createElement(GeneratePanel, { initialSnapshot: snapshot }))
     assert.ok(texts.includes('出图'), '主窗要有出图按钮')
     assert.ok(texts.some((text) => text.includes('还没有出图')), '没出过图时舞台要给占位')
-    assert.ok(texts.some((text) => text.includes('参考图 0/5')), '参考图上限要写在标签上')
+    assert.ok(texts.some((text) => text.includes('已选 0 张')), '参考图要显示已选张数')
+    assert.ok(texts.some((text) => text.includes('上限 5')), '参考图要显示模型上限')
 
     render(React.createElement(ChannelSettingsDrawer, {
       snapshot,

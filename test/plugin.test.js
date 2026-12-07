@@ -252,6 +252,19 @@ test('plugin: 渠道页签的组件能在假 React 里渲染出来（不崩、�
     render(React.createElement(GeneratePanel, { initialSnapshot: snapshot }))
     assert.ok(texts.includes('出图'), '主窗要有出图按钮')
     assert.ok(texts.some((text) => text.includes('还没有出图')), '没出过图时舞台要给占位')
+    // 任务还在跑的时候，舞台不能显示「失败」（之前的假失败就是这么来的）
+    const runningJob = { id: 'gen-running', status: 'running', createdAt: new Date().toISOString(), startedAt: new Date().toISOString(), attempts: [], files: [], notes: [] }
+    texts.length = 0
+    render(React.createElement(GeneratePanel, { initialSnapshot: snapshot, initialJob: runningJob }))
+    assert.ok(texts.some((text) => text.includes('出图中')), '进行中要显示「出图中」')
+    assert.ok(!texts.some((text) => text.includes('出图失败')), '进行中不许显示失败')
+
+    const failedJob = { id: 'gen-failed', status: 'failed', createdAt: new Date().toISOString(), attempts: [{ attemptNo: 1, ok: false, kind: 'quota' }], files: [], error: { kind: 'quota', message: '额度不足或余额用尽', suggestion: '充值或换渠道' } }
+    texts.length = 0
+    render(React.createElement(GeneratePanel, { initialSnapshot: snapshot, initialJob: failedJob }))
+    assert.ok(texts.some((text) => text.includes('额度不足或余额用尽')), '失败要显示人话')
+    assert.ok(texts.some((text) => text.includes('quota')), '失败要显示分类')
+
     assert.ok(texts.some((text) => text.includes('已选 0 张')), '参考图要显示已选张数')
     assert.ok(texts.some((text) => text.includes('上限 5')), '参考图要显示模型上限')
     for (const slotLabel of ['全身照', '正脸', '上装', '下装', '外套', '环境']) {

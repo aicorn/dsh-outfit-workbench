@@ -1608,7 +1608,7 @@ window.__ModuleLoader__.load({
     /**
      * 生图主窗：左边大图舞台，右边控制栏（模型 / 提示词 / 参考图 / 尺寸张数 / 出图）。
      * 渠道与密钥收进右上角「渠道设置」抽屉——主窗留给结果。
-     * @param {{ initialSnapshot?: any }} [props] 单测可直接喂一份渠道快照，省掉网络
+     * @param {{ initialSnapshot?: any, initialJob?: any }} [props] 单测可直接喂渠道快照 / 一个任务，省掉网络
      */
     function GeneratePanel(props) {
       const [snapshot, setSnapshot] = useState(props?.initialSnapshot ?? null)
@@ -1621,7 +1621,7 @@ window.__ModuleLoader__.load({
       const [pickingSlot, setPickingSlot] = useState(null)
       const [size, setSize] = useState('')
       const [count, setCount] = useState(1)
-      const [job, setJob] = useState(null)
+      const [job, setJob] = useState(props?.initialJob ?? null)
       const [stageIndex, setStageIndex] = useState(0)
       const [error, setError] = useState('')
       const [notice, setNotice] = useState('')
@@ -1848,11 +1848,23 @@ window.__ModuleLoader__.load({
             ),
           )
         }
+        // 还在跑（queued / running）就先给「出图中」，别拿「没图」当失败——这是之前的假失败。
+        if (isJobActive(job)) {
+          const startedAt = job.startedAt ?? job.createdAt
+          const elapsed = Number.isFinite(Date.parse(startedAt)) ? Math.max(0, Math.round((Date.now() - Date.parse(startedAt)) / 1000)) : 0
+          return h(
+            'div',
+            { style: { ...styles.empty, width: '100%', display: 'flex', flexDirection: 'column', gap: '6px', alignItems: 'center', justifyContent: 'center', minHeight: '220px' } },
+            h('span', { style: styles.pill('mute') }, job.status === 'queued' ? '排队中' : '出图中'),
+            h('span', { style: { fontSize: '13px' } }, job.status === 'queued' ? '在队列里等空位…' : `已提交 ${elapsed} 秒，通常 10–60 秒`),
+            h('span', { style: styles.small }, `第 ${(job.attempts ?? []).length + 1} 次尝试 · 出完会自动换成大图，不用刷新`),
+          )
+        }
         return h(
           'div',
           { style: { ...styles.empty, width: '100%', display: 'flex', flexDirection: 'column', gap: '6px', alignItems: 'center', justifyContent: 'center', minHeight: '220px' } },
-          h('span', { style: styles.pill('err') }, job.error?.kind ?? '失败'),
-          h('span', { style: { fontSize: '13px' } }, job.error?.message ?? '出图失败'),
+          h('span', { style: styles.pill('err') }, job.error?.kind ?? job.status),
+          h('span', { style: { fontSize: '13px' } }, job.status === 'interrupted' ? '插件重启时这次还没跑完（不是成功）' : job.error?.message ?? '出图失败'),
           job.error?.suggestion ? h('span', { style: styles.small }, `建议：${job.error.suggestion}`) : null,
           h('span', { style: styles.small }, `尝试 ${(job.attempts ?? []).length} 次`),
         )

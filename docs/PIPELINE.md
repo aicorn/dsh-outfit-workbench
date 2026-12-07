@@ -161,4 +161,6 @@ prompt: keep the person and the clothes in image 1 exactly the same; replace the
 - **候选张数改成按需补调**（T5 真机发现）：火山 seedream 带参考图时「请求 `n=2` 只回 1 张」（`generations/<job>/job.json` 的 `files` 只有一条）。`#runP3` 现在循环补调，直到够 `count` 张或上游不再给；补不到就在段记录里写明「上游只回了 N 张」。预算公式相应改为 `1 + 件数 + 候选张数 + 2`。
 - **seedream 比例映射**（T5 真机发现）：`resolveSeedreamSize('3:4')` 以前认不出就退成 `1024x1024`（竖构图变方图）。现在 `SIZE_ASPECTS` 把 `3:4 / 4:3 / 9:16 / 16:9 / 1:1` 映射成像素（`3:4 → 1152x1536`，短边 ≥1024），实测出图就是 1152×1536。
 - **评审模型改下拉**（T5）：面板「评审模型」不再手打端点 / 模型名，改成从「渠道」页签里已配的模型下拉选（自动带出该渠道端点），mock 渠道与生图协议族（`seedream` / `nanobanana` / `openai-images`）过滤掉；密钥仍需粘一次（渠道密钥在面板是脱敏的）。实测 DeepSeek `deepseek-flash` 能按模板回 JSON：`face_match 0.50 / outer 0.90 / bottom 0.82 / pose 0.72 / artifacts ["text"] → fail`。
+- **原子写在 Windows 上加退避重试**（T5 真机）：`rename` 覆盖「此刻被打开着」的 `index.json` 会回 `EPERM`，以前会一路冒到流水线把整条记录判失败。现在 `src/store/atomic.js` 的 `replaceFile()` 对 `EPERM / EACCES / EBUSY / ENOTEMPTY / EEXIST` 退避重试（≈1.6s 内 8 次），仍失败就退化「复制覆盖 + 删临时文件」，最后才抛带错误码的话。
+- **收尾不再把已成功的记录改成 failed**（T5 稳定性）：后台收尾与「成功后重跑某段」交错时会撞非法迁移（`succeeded → failed`）；现在收尾先看状态，已落定就直接返回。
 

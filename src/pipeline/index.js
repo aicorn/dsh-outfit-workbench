@@ -511,6 +511,9 @@ export class RunPipeline {
       const failure = this.#failureOf(error)
       const run = this.store.getRun(runId)
       if (run.status === 'canceled') return run
+      // 已经落定的记录不要再改成 failed：后台收尾与「成功后重跑某段」可能交错，
+      // 这里硬改会撞非法状态迁移（真机偶发 `生成记录不能从 succeeded 跳到 failed`）。
+      if (run.status === 'succeeded') return run
       return this.store.transitionRun(runId, 'failed', { at: this.now(), error: failure })
     } finally {
       this.active.delete(runId)

@@ -7,7 +7,7 @@
 >
 > 所有改动（含微改）都写完整 SPEC；微改可以短，但下面结构不能少。
 
-- 范围（本任务可写）：`src/tools/index.js`、`src/tools/resolve.js`、`src/tools/dsh.js`、`src/tools/README.md`、`skills/outfit-designer/SKILL.md`、`skills/README.md`、`src/index.js`、`cordis.patch.yml`、`package.json`、`README.md`、`docs/PIPELINE.md`、`test/tools.test.js`、`test/plugin.test.js`、`docs/tasks/82fe8c2f-59c6-4eb2-8961-593855a94b9a/SPEC.md`、`src/providers/seedream.js`、`src/pipeline/index.js`、`src/web/client.js`、`test/pipeline.test.js`
+- 范围（本任务可写）：`src/tools/index.js`、`src/tools/resolve.js`、`src/tools/dsh.js`、`src/tools/README.md`、`skills/outfit-designer/SKILL.md`、`skills/README.md`、`src/index.js`、`cordis.patch.yml`、`package.json`、`README.md`、`docs/PIPELINE.md`、`test/tools.test.js`、`test/plugin.test.js`、`docs/tasks/82fe8c2f-59c6-4eb2-8961-593855a94b9a/SPEC.md`、`src/providers/seedream.js`、`src/pipeline/index.js`、`src/web/client.js`、`test/pipeline.test.js`、`src/store/atomic.js`
 
 ## 用户目标
 
@@ -165,11 +165,14 @@ agent：出好了，3 张候选（下图）。用了 3 张素材（外套 / 下�
   - 真机第一次跑「候选 2 张」只出 1 张 → 查 `generations/<job>/job.json` 发现请求 `n=2` 但 `files` 只有 1 条 → 证明是上游限制，于是改成补调（不是把 count 直接丢掉）。
   - 真机「不像的脸」跑到一半记录变 `failed`、P3 还停在 `running` → 定位为预算公式只预留 2 次返工 → 改公式，并让 `test/pipeline.test.js` 从「断言预算烧穿」改成「断言 2 次返工跑完 + 保留 fail 结论」；改前该测试红，改后绿。
   - 单测抓到一个隐藏问题：同一段连续多次调用时 `#attemptsOf(stageRun)` 读的是内存旧对象，会把前面的尝试覆盖掉 → 改成从库里重读。
+  - **用户真机跑「测试任务」失败在 P3（`upstream`，`EPERM … rename index.json.tmp-… -> index.json`）**：定位为 `src/store/atomic.js` 的 rename 在目标文件被占用时没有重试。已改 `replaceFile()`：对 `EPERM / EACCES / EBUSY / ENOTEMPTY / EEXIST` 退避重试 8 次（≈1.6s），仍失败退化「复制覆盖 + 删临时文件」，最后才抛带错误码的消息；配 3 条单测（第 3 次成功 / 一直占用走复制 / 不可重试错误直接抛）。
+  - 修原子写时连带发现**收尾竞态**：`#executeSafely` 的 catch 会把已经 `succeeded` 的记录再改成 `failed`，撞非法迁移（`test/runs-routes.test.js` 偶发红）。已加「已落定就直接返回」；整份测试连跑三轮：138/138 稳定。
 - 未验证 / 已知限制：
   - 「返工 2 次跑完仍 fail」只有单测覆盖，真机上那次在预算 bug 修复前被打断；要不要再花 ~10 次真跑一轮由用户决定（已用 15 次）。
   - 面板「评审模型下拉」需要重启 DSH 才能看到（client bundle 随包更新），下拉渲染由 `test/plugin.test.js` 锁住，真机点击需用户确认。
   - 六个工具出现在会话里同样依赖重启；本会话工具表在启动时已固定。
   - 火山 seedream 的尺寸下限未实测（只验证了 1024x1024 与 1152x1536 可用）。
+  - **EPERM 原子写修复只经单测 + 用户那次真实事故定位**：修好后没有再复现同一场并发占用（难以稳定制造），真实环境是否还会遇到要看后续使用；真遇到了也不会再让整条记录失败（会退化成复制覆盖）。
   - `docs/ARCHITECTURE.md` §5.5 与 `docs/RUNS.md` §6 仍写着旧预算公式 `1+件数+1+2`（不在本卡范围，需随后续卡片一起校正）。
 
 ## 范围变更记录
@@ -177,3 +180,5 @@ agent：出好了，3 张候选（下图）。用了 3 张素材（外套 / 下�
 - 2026-12-07 用户原话「允许加 test/pipeline.test.js」→ 加 `test/pipeline.test.js`（`vibe_amend_scope`）
 
 - 2026-12-07 用户原话「允许加 src/providers/seedream.js、src/pipeline/index.js、src/web/client.js」→ 加 `src/providers/seedream.js`、加 `src/pipeline/index.js`、加 `src/web/client.js`（`vibe_amend_scope`）
+
+- 2026-12-07 用户原话「允许加 src/store/atomic.js」→ 加 `src/store/atomic.js`（ibe_amend_scope；真机 EPERM 失败驱动）

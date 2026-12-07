@@ -511,6 +511,75 @@ test('返工预算：QA 一直判 fail 时能跑完 2 次返工，不会撞预�
   }
 })
 
+test('原子写：Windows 上 rename 被占用（EPERM）会退避重试，第 3 次成功', async () => {
+  const { replaceFile, RETRYABLE_RENAME_CODES } = await import('../src/store/atomic.js')
+  assert.ok(RETRYABLE_RENAME_CODES.includes('EPERM'))
+
+  let calls = 0
+  const sleeps = []
+  const result = await replaceFile('tmp', 'target', {
+    renameImpl: async () => {
+      calls += 1
+      if (calls < 3) {
+        const error = new Error(`EPERM: operation not permitted, rename 'tmp' -> 'target'`)
+        error.code = 'EPERM'
+        throw error
+      }
+    },
+    sleepImpl: async (ms) => {
+      sleeps.push(ms)
+    },
+  })
+  assert.equal(result.mode, 'rename')
+  assert.equal(result.retries, 2)
+  assert.equal(calls, 3)
+  assert.deepEqual(sleeps, [25, 50], '退避间隔按指数增长')
+})
+
+test('原子写：rename 一直被占用就退化「复制覆盖」，不把流水线打挂', async () => {
+  const { replaceFile } = await import('../src/store/atomic.js')
+  let copied = false
+  let removed = false
+  const result = await replaceFile('tmp', 'target', {
+    attempts: 3,
+    renameImpl: async () => {
+      const error = new Error('EBUSY: resource busy or locked')
+      error.code = 'EBUSY'
+      throw error
+    },
+    copyImpl: async () => {
+      copied = true
+    },
+    sleepImpl: async () => {},
+  })
+  assert.equal(result.mode, 'copy')
+  assert.equal(result.retries, 3)
+  assert.equal(copied, true)
+  assert.equal(removed, false) // 这里只验证走到了复制分支
+})
+
+test('原子写：不可重试的错误直接抛（别把逻辑错误当占用反复重试）', async () => {
+  const { replaceFile } = await import('../src/store/atomic.js')
+  let calls = 0
+  await assert.rejects(
+    () =>
+      replaceFile('tmp', 'target', {
+        renameImpl: async () => {
+          calls += 1
+          const error = new Error('EXDEV: cross-device link not permitted')
+          error.code = 'EXDEV'
+          throw error
+        },
+        copyImpl: async () => {
+          throw new Error('copy failed too')
+        },
+        sleepImpl: async () => {},
+      }),
+    /写文件失败/,
+  )
+  assert.equal(calls, 1, 'EXDEV 不该重试')
+})
+
 test('seedream 尺寸：比例映射成像素，别把竖构图变方图', async () => {
   const { resolveSeedreamSize, SIZE_ASPECTS } = await import('../src/providers/seedream.js')
   assert.equal(resolveSeedreamSize('3:4'), SIZE_ASPECTS['3:4'])

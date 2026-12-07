@@ -7,6 +7,7 @@
 > 所有改动（含微改）都写完整 SPEC；微改可短。
 
 - 范围（本任务可写）：`package.json`、`src/index.js`、`src/http.js`、`src/domain/channel.js`、`src/domain/generation.js`、`src/domain/index.js`、`src/providers/index.js`、`src/providers/mock.js`、`src/providers/openai-images.js`、`src/providers/seedream.js`、`src/providers/nanobanana.js`、`src/providers/queue.js`、`src/providers/http-client.js`、`src/providers/README.md`、`src/store/channels.js`、`src/routes/channels.js`、`src/routes/generate.js`、`src/web/client.js`、`test/channel-domain.test.js`、`test/adapters.test.js`、`test/queue.test.js`、`test/channels-routes.test.js`、`test/plugin.test.js`、`docs/CHANNELS.md`、`README.md`、`docs/tasks/d33576d9-564f-4c3e-9e8f-b3a32f9309b3/SPEC.md`
+- 完成：2026-12-07（用户在工作台/对话里回「验收通过」；面板侧 0.3.6 已装进 profile）
 
 ## 用户目标
 
@@ -126,6 +127,8 @@ T2 之后图库里有真图了，但**图还出不来**：这一卡把「图从�
 - 面板：`src/web/client.js` 的页签改动集中在一处，回退即回到只有图库。
 
 ## 确认
+
+- 验收：2026-12-07 用户回「验收通过」；期间按用户反馈改过 6 轮（视觉对齐团团TV / 主窗改大图舞台 / 抽屉遮罩 / 参考图槽位化 / 槽位字号 / 出图中假失败）
 
 - 确认：已确认 2026-12-06，用户原话「确认」（此前已选「直接写 SPEC」与「你填 key，我触发真实调用并核对」）
 

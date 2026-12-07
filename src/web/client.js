@@ -2000,15 +2000,41 @@ window.__ModuleLoader__.load({
                     asset === undefined
                       ? h(
                           'div',
-                          { style: { ...styles.refPickImage, display: 'flex', alignItems: 'center', justifyContent: 'center', color: colors.dimmed, fontSize: '16px' } },
-                          '＋',
+                          {
+                            style: {
+                              ...styles.refPickImage,
+                              display: 'flex',
+                              flexDirection: 'column',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: '2px',
+                              color: colors.secondary,
+                            },
+                          },
+                          h('span', { style: { fontSize: '16px', lineHeight: 1 } }, '＋'),
+                          h('span', { style: { fontSize: '12px', fontWeight: 600, lineHeight: 1.2 } }, entry.label),
                         )
                       : h('img', { src: `${API.assetFile}?id=${encodeURIComponent(asset.id)}&which=thumb`, alt: entry.label, style: styles.refPickImage }),
-                    h(
-                      'div',
-                      { style: { padding: '2px 4px', fontSize: '10px', textAlign: 'center', color: asset === undefined ? colors.dimmed : colors.primary, borderTop: `1px solid ${colors.border}`, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } },
-                      entry.label,
-                    ),
+                    asset === undefined
+                      ? null
+                      : h(
+                          'div',
+                          {
+                            style: {
+                              padding: '3px 4px',
+                              fontSize: '12px',
+                              fontWeight: 600,
+                              textAlign: 'center',
+                              color: colors.primary,
+                              background: colors.layer2,
+                              borderTop: `1px solid ${colors.border}`,
+                              whiteSpace: 'nowrap',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                            },
+                          },
+                          entry.label,
+                        ),
                   )
                 }),
               ),

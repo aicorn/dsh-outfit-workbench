@@ -95,7 +95,7 @@ prompt: keep the person and the clothes in image 1 exactly the same; replace the
 | `unsupported` | 不重试，走能力降级（见架构 §7.3）或提示换渠道 |
 | `policy` | 不重试，保留审核原文，建议换素材 / 换措辞 |
 | QA 判 fail | 最多返工 2 次：脸不像→重跑 P1；某件不对→重跑该件 P2；背景不对→重跑 P3 |
-| 超预算 | 调用数超过 `1 + 件数 + 1 + 2` 即停，错误 `budget_exhausted` |
+| 超预算 | 调用数超过 `1 + 件数 + 候选张数 + 2` 即停，错误 `budget_exhausted` |
 | 用户取消 | `queued`/`running` 可取消；当前在途请求丢弃结果，状态 `canceled`，已产出的段保留可查 |
 
 ## 5. 任务详情要展示什么
@@ -145,7 +145,8 @@ prompt: keep the person and the clothes in image 1 exactly the same; replace the
 - **P2 顺序**：写死在 `GARMENT_ORDER`（外套→上装→下装→鞋→帽→袜→包→配饰），只对配方里真有的槽位出轮次。
 - **P3 跳过**：没选 `scene.env` 时该段标 `skipped`、不动图、不花钱，成品直接用最后一轮换装（与 §4.3 的「不阻塞」一致）。
 - **P4 阈值**：与本文 §2 一致，落在 `src/pipeline/review.js` 的 `REVIEW_THRESHOLDS`；返工上限 `REWORK_LIMIT = 2`。
-- **预算**：`1 + 件数 + 1 + 2`，超限抛 `budget_exhausted` 并把记录置 `failed`（不吞掉已经产出的段）。
+- **预算**：`1 + 件数 + 候选张数 + 2`，超限抛 `budget_exhausted` 并把记录置 `failed`（不吞掉已经产出的段）。
+  候选张数进预算是因为 P3 可能要补调：实测火山 seedream 带参考图时「请求 n=2 只回 1 张」，所以 `count` 张候选最多要调 `count` 次。
 - **失败重试**：仍由 T3 队列执行（`timeout` / `upstream` 各重试 1 次，其余不重试），流水线只负责把分类与原文写进段记录。
 - 状态机、缓存命中、重跑单段、取消、预算的实测证据见 [`docs/RUNS.md`](RUNS.md)。
 
@@ -157,4 +158,7 @@ prompt: keep the person and the clothes in image 1 exactly the same; replace the
 - **渠道能力闸门提前**：`checkCapability()` 在 `outfit_create_run` 建记录**之前**跑，`multiRef !== true || refMax < 2` 直接拒绝（换装每轮要「底图 + 商品图」两张），错误文案给出换渠道建议——对应架构 §7.3「所有降级必须明说」。
 - **默认不等结果**：`create_run` 默认 `wait=false`（阻塞一次调用要 1–3 分钟，容易撞工具超时），返回 `runId` + 「下一步调 get_run」；skill 规定每 30–60 秒查一次、每段报一句短句。
 - **不新增运行时依赖**：`@deepseek-ai/dsh-tools` 由宿主提供，`src/tools/dsh.js` 里动态 import；加载不到只记一条日志，数据路由照常工作。测试通过 `apply(ctx, { defineTool })` 注入假实现覆盖注册路径。
+- **候选张数改成按需补调**（T5 真机发现）：火山 seedream 带参考图时「请求 `n=2` 只回 1 张」（`generations/<job>/job.json` 的 `files` 只有一条）。`#runP3` 现在循环补调，直到够 `count` 张或上游不再给；补不到就在段记录里写明「上游只回了 N 张」。预算公式相应改为 `1 + 件数 + 候选张数 + 2`。
+- **seedream 比例映射**（T5 真机发现）：`resolveSeedreamSize('3:4')` 以前认不出就退成 `1024x1024`（竖构图变方图）。现在 `SIZE_ASPECTS` 把 `3:4 / 4:3 / 9:16 / 16:9 / 1:1` 映射成像素（`3:4 → 1152x1536`，短边 ≥1024），实测出图就是 1152×1536。
+- **评审模型改下拉**（T5）：面板「评审模型」不再手打端点 / 模型名，改成从「渠道」页签里已配的模型下拉选（自动带出该渠道端点），mock 渠道与生图协议族（`seedream` / `nanobanana` / `openai-images`）过滤掉；密钥仍需粘一次（渠道密钥在面板是脱敏的）。实测 DeepSeek `deepseek-flash` 能按模板回 JSON：`face_match 0.50 / outer 0.90 / bottom 0.82 / pose 0.72 / artifacts ["text"] → fail`。
 

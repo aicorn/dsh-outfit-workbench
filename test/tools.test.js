@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createPipeline, REWORK_LIMIT, SLOT_LABELS } from '../src/pipeline/index.js'
 import { REVIEW_THRESHOLDS } from '../src/pipeline/review.js'
+import { MOCK_CHANNEL_ID } from '../src/domain/channel.js'
 import { GenerationQueue } from '../src/providers/queue.js'
 import { openChannels } from '../src/store/channels.js'
 import { openSettings } from '../src/store/settings.js'
@@ -430,4 +431,94 @@ test('槽位中文名与流水线保持一致', () => {
   for (const [slot, label] of Object.entries(SLOT_LABELS)) {
     assert.equal(SLOT_TEXT[slot], label, `${slot} 的中文名两边不一致`)
   }
+})
+
+test('返工预算：QA 一直判 fail 时能跑完 2 次返工，不会撞预算把记录打成 failed', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'outfit-rework-'))
+  try {
+    const store = await openStore({ dir })
+    const channels = await openChannels({ dir })
+    const settings = await openSettings({ dir })
+    // 假评审模型：永远说「脸不像」，逼流水线一直返工（不联网、不花钱）。
+    await settings.setReview({ endpoint: 'https://review.local/v1', model: 'fake-vision', key: 'k', enabled: true })
+    const reviewBody = JSON.stringify({
+      choices: [
+        {
+          message: {
+            content: JSON.stringify({
+              face_match: 0.2,
+              garment_fidelity: [{ category: 'outer', score: 0.9 }],
+              pose_match: 0.9,
+              artifacts: [],
+              verdict: 'fail',
+              reason: '脸不像',
+            }),
+          },
+        },
+      ],
+    })
+    const queue = new GenerationQueue({ store: channels, concurrency: 2 })
+    const pipeline = await createPipeline({
+      store,
+      channels,
+      settings,
+      queue,
+      dataDir: dir,
+      promptsDir: PROMPTS_DIR,
+      fetchImpl: async () => new Response(reviewBody, { status: 200, headers: { 'content-type': 'application/json' } }),
+    })
+    let counter = 0
+    const addAsset = async (slot) => {
+      counter += 1
+      const id = `asset-${slot.replace('.', '-')}-${counter}`
+      await store.addAsset({ id, slot, tags: [], files: { original: 'original.png', preview: 'original.png', thumb: 'original.png' }, fileName: `${slot}.png`, source: 'upload', createdAt: new Date().toISOString() })
+      await store.putAssetFile(id, 'original.png', PNG)
+      return id
+    }
+    const face = await addAsset('person.face')
+    const pose = await addAsset('person.pose')
+    const top = await addAsset('product.top')
+    const bottom = await addAsset('product.bottom')
+
+    const created = await pipeline.createRun({
+      slots: { 'person.face': face, 'person.pose': pose, 'product.top': top, 'product.bottom': bottom },
+      channelId: MOCK_CHANNEL_ID,
+      modelId: 'mock-ok',
+      aspect: '3:4',
+      count: 1,
+    })
+    await pipeline.start(created.run.id)
+    const detail = await waitDone(pipeline, created.run.id)
+
+    // 关键：2 次返工都要有额度跑完——老预算（1+件数+1+2=6）会在第 2 次返工中途撞 budget_exhausted。
+    assert.equal(detail.run.status, 'succeeded', `不该因预算失败：${detail.run.costNote}`)
+    const p4 = detail.steps.find((step) => step.key === 'P4')
+    assert.equal(p4.review.verdict, 'fail')
+    assert.match(p4.review.note, /脸不像/)
+    const p1Runs = detail.history.filter((item) => item.stage === 'P1')
+    assert.equal(p1Runs.length, 3, '原始 1 次 + 返工 2 次')
+    assert.equal(detail.summary.calls, 1 + 2 * (2 + 1), 'P1 1 次 + 每次换装 2 + 候选 1，共 2 轮返工')
+  } finally {
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      try {
+        await rm(dir, { recursive: true, force: true })
+        break
+      } catch (error) {
+        if (attempt === 5) throw error
+        await new Promise((resolve) => setTimeout(resolve, 120))
+      }
+    }
+  }
+})
+
+test('seedream 尺寸：比例映射成像素，别把竖构图变方图', async () => {
+  const { resolveSeedreamSize, SIZE_ASPECTS } = await import('../src/providers/seedream.js')
+  assert.equal(resolveSeedreamSize('3:4'), SIZE_ASPECTS['3:4'])
+  assert.equal(resolveSeedreamSize('3:4'), '1152x1536')
+  assert.equal(resolveSeedreamSize('9:16'), '1080x1920')
+  assert.equal(resolveSeedreamSize('1:1'), '1024x1024')
+  // 已经给像素 / 档位的照原样传；真认不出的才退方图。
+  assert.equal(resolveSeedreamSize('1440x1920'), '1440x1920')
+  assert.equal(resolveSeedreamSize('2K'), '2K')
+  assert.equal(resolveSeedreamSize('乱写'), '1024x1024')
 })

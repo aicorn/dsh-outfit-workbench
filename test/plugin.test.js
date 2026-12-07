@@ -447,6 +447,31 @@ test('plugin: 渠道页签的组件能在假 React 里渲染出来（不崩、�
     assert.ok(texts.includes('评审模型（P4）'))
     assert.ok(texts.includes('测试连通性'))
     assert.ok(texts.some((text) => text.includes('****abcd')), '已存的密钥只显示尾号')
+
+    // T5：评审模型只能从已配渠道的模型里下拉选（生图模型 / mock 过滤掉）——
+    // 选 B 的实现：不再有「端点」「模型名」两个手填框，改成下拉。
+    const { reviewModelOptions, IMAGE_FAMILIES } = moduleReturn.__internals
+    const reviewOptions = reviewModelOptions([
+      { id: 'channel-mock', name: '内置 mock', endpoint: 'mock://x', isMock: true, models: [{ id: 'mock-ok', family: 'mock' }] },
+      {
+        id: 'channel-ds',
+        name: 'deepseek',
+        endpoint: 'https://api.deepseek.com/',
+        isMock: false,
+        // 渠道表单会给每个模型都填一份能力（连 chat 模型也带 sizeStyle）——不能被它筛掉
+        models: [{ id: 'deepseek-flash', family: 'openai-compatible', capability: { sizeStyle: 'tier' } }],
+      },
+      {
+        id: 'channel-ark',
+        name: '火山',
+        endpoint: 'https://ark.cn-beijing.volces.com/api/v3',
+        isMock: false,
+        models: [{ id: 'doubao-seedream-5-5', family: 'seedream', capability: { sizeStyle: 'wh_px' } }],
+      },
+    ])
+    assert.deepEqual(reviewOptions.map((option) => option.model.id), ['deepseek-flash'], '生图模型与 mock 不能当评审模型')
+    assert.equal(reviewOptions[0].key, 'https://api.deepseek.com::deepseek-flash', '选中后要能带出端点')
+    assert.ok(IMAGE_FAMILIES.includes('seedream'))
   } finally {
     delete globalThis.window
   }
@@ -488,5 +513,5 @@ test('plugin: apply 注册六个 agent 工具，且每个都带 output.schema + 
     assert.equal(typeof definition.execute, 'function')
     assert.equal(typeof definition.description, 'string')
   }
-  assert.equal(host.VERSION, '0.5.0')
+  assert.equal(host.VERSION, '0.5.1')
 })

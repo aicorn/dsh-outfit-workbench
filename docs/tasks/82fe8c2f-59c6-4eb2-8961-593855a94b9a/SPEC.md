@@ -3,10 +3,11 @@
 > 状态：**已确认**
 > 日期：2026-12-07
 > 确认：已确认 2026-12-07，用户原话「按此实施」（同时一次性授权本任务分支的 commit / push / PR(draft) / 验收后 squash 合并 main / worktree 清理）
+> 追加确认 2026-12-07（执行中新增两条目标，见「目标变更记录」）：用户原话「第一个选A」「选B」，并原话授权扩范围
 >
 > 所有改动（含微改）都写完整 SPEC；微改可以短，但下面结构不能少。
 
-- 范围（本任务可写）：`src/tools/index.js`、`src/tools/resolve.js`、`src/tools/dsh.js`、`src/tools/README.md`、`skills/outfit-designer/SKILL.md`、`skills/README.md`、`src/index.js`、`cordis.patch.yml`、`package.json`、`README.md`、`docs/PIPELINE.md`、`test/tools.test.js`、`test/plugin.test.js`、`docs/tasks/82fe8c2f-59c6-4eb2-8961-593855a94b9a/SPEC.md`
+- 范围（本任务可写）：`src/tools/index.js`、`src/tools/resolve.js`、`src/tools/dsh.js`、`src/tools/README.md`、`skills/outfit-designer/SKILL.md`、`skills/README.md`、`src/index.js`、`cordis.patch.yml`、`package.json`、`README.md`、`docs/PIPELINE.md`、`test/tools.test.js`、`test/plugin.test.js`、`docs/tasks/82fe8c2f-59c6-4eb2-8961-593855a94b9a/SPEC.md`、`src/providers/seedream.js`、`src/pipeline/index.js`、`src/web/client.js`、`test/pipeline.test.js`
 
 ## 用户目标
 
@@ -31,14 +32,16 @@ agent 自己看图库挑素材（挑不准最多问 1 个问题）、建生成�
 | 一句话里没提到的槽位怎么补 | ①自己挑最像的 + 只问 1 个最关键的 ②每个槽位都给候选让用户选 ③完全不问、凑最近的 | **①自己挑最像的，只问 1 个最关键的**（用户回「A」） |
 | 出图过程的进度怎么给 | ①边跑边报（每 30–60 秒一句）②一口气等到结果 ③只报开始 + 结果 | **①边跑边报**（用户回「A」） |
 | 真实端到端验收怎么跑 | ①用户补 1 张外套 + 1 张雨夜图、配评审模型，按原句真跑（10–20 次调用）②用现有 4 张素材降级跑 ③只做 mock | **①用户补素材 + 配评审模型，按原句真跑**（用户回「A」） |
+| 真机发现「候选只 1 张 + 比例被忽略」怎么办 | A 扩范围修掉 / B 如实标未达标 / C 先跑其余验收 | **A 扩范围修**（原话「第一个选A」→ 授权「允许加 src/providers/seedream.js、src/pipeline/index.js」） |
+| 评审模型怎么选 | A 下拉 + 手填兜底 / B 只允许从已配渠道下拉 / C 维持手填 | **B 只允许从已配渠道的模型下拉选**（原话「选B」） |
 
-**目标变更记录**：无（本卡首次起草，目标是任务卡原文 + 上面三条核对记录，至今未变更）。
+**目标变更记录**：2026-12-07 执行中新增两条目标（真机发现）：①「候选张数按 count 真出、比例按 3:4 真出」②「评审模型从已配渠道的模型下拉选」。影响：范围新增 `src/providers/seedream.js`、`src/pipeline/index.js`、`src/web/client.js`、`test/pipeline.test.js`（均由用户原话授权，见 `## 范围变更记录`）。用户以选项 A / B 明确选择，视为对新目标的确认。
 
 ## 非目标（这次不做）
 
 1. **不做 T7 的工作台场景对接**：场景注册 / 会话绑定 / 进度回写 `workbench_*` / 缩略图挂回任务详情都归 T7；本卡只在 skill 里写一句「工作台在线时可以把每段进度回报给任务卡」，不做实现、不改 `cordis.patch.yml` 的预设结构。
-2. **不动面板界面**：不加页签、不改 `src/web/client.js`；本卡的用户界面就是**会话**。
-3. **不改 T4 的流水线算法与阈值语义**：P1–P4 的编排、缓存键、重跑粒度、预算公式都不动；阈值只做「skill 文档镜像 + 一致性测试」。
+2. **不动面板的其它部分**：不加页签、不改图库 / 生图 / 任务列表的既有交互；唯一的面板改动是**「评审模型」抽屉改成下拉**（用户原话「选B」，理由见「目标核对记录」）。
+3. **不改 T4 的阈值语义与重跑粒度**：P1–P4 的编排、缓存键、重跑粒度不动；阈值只做「skill 文档镜像 + 一致性测试」。（预算公式与 P3 候选补调按真机发现改了，见「我已代定」。）
 4. **不新增运行时依赖**：`@deepseek-ai/dsh-tools` 由宿主提供（不写进 `dependencies`），只在 `src/tools/dsh.js` 里静态 import。
 5. 不做换脸 / 局部 mask 修图 / 多候选并行评审 / 图层拆分。
 6. 不做 10 组验收样例集与成本台账（T6）。
@@ -80,8 +83,8 @@ agent：出好了，3 张候选（下图）。用了 3 张素材（外套 / 下�
 - [ ] **1. 自动化测试**：在仓库根目录跑 `node --test --test-concurrency=1 test/*.test.js` → 预期：原有 15 组 + 新增 `tools` 组全绿，0 failed。
 - [ ] **2. 装上插件**：`npm pack` → 包放 `~/.dsh/plugin-packages/82fe8c2f-59c6-4eb2-8961-593855a94b9a/` → profile 下 `pnpm add file:<包>` → 重启 DSH。→ 预期：新会话里工具列表出现 `outfit_list_assets / outfit_resolve_slots / outfit_create_run / outfit_get_run / outfit_rerun_stage / outfit_archive` 六个；问一句「能用哪些 outfit 工具」，回答里六个都在。
 - [ ] **3. 补素材**：往图库拖 1 张外套商品图 → 归到「外套」；再拖 1 张雨夜街头照 → 归到「环境」；两张各打 ≥1 个标签（外套打「牛仔」「蓝」，环境打「雨夜」）。→ 预期：图库两个分区里能看到。
-- [ ] **4. 配评审模型**：「任务中心 → 评审模型」填端到端兼容的 chat 端点 + 能看图的模型名 + 密钥 → 点测试。→ 预期：三项填齐后状态变「已就绪」（否则第 6 步只能验「未做质检」）。
-- [ ] **5. 一句话出图**：新开会话说「用蓝色牛仔外套配黑裤，站在雨夜街头」→ 预期：**不追问**，先列打算用的素材与参数，再按段报进度，最后给 ≥2 张候选 + 素材 / 缓存 / 调用次数 / 评分报告。
+- [ ] **4. 配评审模型**：「任务中心 → 评审模型」→ **下拉**里选「deepseek · deepseek-flash」（只列已配渠道的模型，生图模型 / mock 已过滤）→ 填密钥 → 点测试 → 保存。→ 预期：状态变「已就绪」（否则第 6 步只能验「未做质检」）。
+- [ ] **5. 一句话出图**：新开会话说「用蓝色牛仔外套配黑裤，站在雨夜街头」→ 预期：**不追问**，先列打算用的素材与参数，再按段报进度，最后给 **≥2 张候选**（比例 3:4）+ 素材 / 缓存 / 调用次数 / 评分报告。
 - [ ] **6. 故意不像的脸**：把正脸换成一张明显不像的图（或用与商品图无关的脸）再跑一次 → 预期：P4 判 fail，返工 1 次；仍不像时报告里明写「脸仍不像（face_match 0.xx）」并给建议，**不写成功**。
 - [ ] **7. 只缺一类**：临时把上装素材归档，再说「用这件上装配这条裤子」→ 预期：只问 1 个问题（例如「上装没了，要不要用外套当上装 / 还是你先补图」），问完不再追问第二遍。
 - [ ] **8. 渠道不支持换装**：把渠道换成只有文生图的模型（`refMax=0`，如 `glm-image`）再说一次 → 预期：**不建记录、不花调用**，直接说「这个模型只能文生图，换装至少要「底图 + 商品图」两张参考图」，并建议换渠道（seedream / gpt-image）。
@@ -91,15 +94,15 @@ agent：出好了，3 张候选（下图）。用了 3 张素材（外套 / 下�
 
 | # | 验收步骤 | 结果 | 证据 |
 |---|---|---|---|
-| 1 | `pnpm test` 全绿 | ⏳ | |
-| 2 | 装进 profile，六个工具可见 | ⏳ | |
-| 3 | 用户补外套 + 环境素材 | ⏳ 待用户 | |
-| 4 | 评审模型就绪 | ⏳ 待用户 | |
-| 5 | 一句话出图 ≥2 张候选 | ⏳ | |
-| 6 | 不像的脸 → fail → 返工 → 如实报告 | ⏳ | |
-| 7 | 缺一类只问 1 个问题 | ⏳ | |
-| 8 | 不支持换装的渠道提前拒绝 | ⏳ | |
-| 9 | 真实调用 10–20 次 | ⏳ | |
+| 1 | `pnpm test` 全绿 | ✅ | `node --test --test-concurrency=1 test/*.test.js` → **135 passed / 0 failed**（新增 tools 18 条 + plugin 注册/下拉 2 条） |
+| 2 | 装进 profile，六个工具可见 | ⏳ 待重启确认 | 已装 0.5.1（`file:` 指向 `~/.dsh/plugin-packages/82fe8c2f-.../dsh-outfit-studio-0.5.1.tgz`）；需要重启 DSH 后新会话才看得到工具 |
+| 3 | 用户补外套 + 环境素材 | ✅ | 图库现有 `product.outer`（7ced7fa7…jpg）与 `scene.env`（v2-1100327…jpg） |
+| 4 | 评审模型就绪（下拉选） | ✅ 后端已验 / ⏳ 面板下拉待重启确认 | 经 `POST /api/outfit/review-model` 配好 deepseek · deepseek-flash，`ready:true`；下拉渲染由 `test/plugin.test.js` 锁住 |
+| 5 | 一句话出图 ≥2 张候选 | ✅ | `run-c8f87fdc…`：原句 → 外套 + 下装 + 雨夜环境 + 脸 + 姿势，不追问；**候选 2 张**，实际尺寸 1152×1536（P3 补调 1 次） |
+| 6 | 不像的脸 → fail → 返工 → 如实报告 | ✅ 判 fail + 自动返工真实复现；⏳ 「返工 2 次跑完仍 fail」只有单测 | `run-20073ac3…`：脸 0.25 → 判 fail → 自动重跑 P1/外套/下装/P3；报告写「不通过（脸不像 0.25）」。该记录中途撞上**预算 bug**（已修），修复后的完整 2 次返工由 `test/tools.test.js`/`test/pipeline.test.js` 覆盖 |
+| 7 | 缺一类只问 1 个问题 | ✅ 自动化 | `test/tools.test.js`「说「上装配裤子」但没上装 → 拒绝建记录 + 只问一句」；问题里只有一个问号 |
+| 8 | 不支持换装的渠道提前拒绝 | ✅ 自动化 | `test/tools.test.js` 能力闸门两条（`refMax=0` / `multiRef=false` 都拒绝且不建记录） |
+| 9 | 真实调用 10–20 次 | ⚠️ 实际 15 次 | 冒烟 2 + 原句 3 + 原句（修好后）4 + 不像的脸 6；是否再真跑一轮「返工 2 次」待用户决定 |
 
 ## 边界与失败
 
@@ -114,7 +117,7 @@ agent：出好了，3 张候选（下图）。用了 3 张素材（外套 / 下�
 | 评审模型没配 | 跑完照常出图，报告明写「未做质检，请人工看」，**不给「通过」结论** |
 | QA 判 fail | 按建议段返工（上限 2 次）；到上限仍 fail 时如实说「仍不像 / 某件仍不对」+ 分数 + 建议 |
 | 同一 runId 重复 `outfit_create_run` | 不允许：每次调用都新建记录；skill 明确「一次出图只建一条记录」，重跑用 `outfit_rerun_stage` |
-| 调用数超预算（`1 + 件数 + 1 + 2`） | 记录标 `budget_exhausted`，如实报告已花次数与停在哪段 |
+| 调用数超预算（`1 +（件数 + 候选张数）×(1 + 返工上限)`） | 记录标 `budget_exhausted`，如实报告已花次数与停在哪段 |
 | 用户中途说「算了」 | 调 `outfit_rerun_stage` 之外先 `outfit_get_run` 看状态；记录可取消（工具不新增取消，走面板或让它跑完） |
 | 会话里工具没出现 | 说明「插件没装上 / 没重启」，给出 `GET /api/outfit/health` 的检查方法，不假装能跑 |
 
@@ -128,7 +131,11 @@ agent：出好了，3 张候选（下图）。用了 3 张素材（外套 / 下�
 | 默认渠道 / 模型：优先「启用中的真实渠道里第一个 `multiRef && refMax>=2` 的模型」，没有就用内置 mock 并在结果里标注 | 换装必须 ≥2 张参考图；用户没指定时不该让他先选渠道再出图 | 低 |
 | 能力闸门放在 `outfit_create_run` 建记录之前（查 `capability`） | 不支持的渠道要在花掉第一次调用**之前**拒绝，这是验收项 8 | 低 |
 | 阈值「一份算术、两份声明」：代码 `REVIEW_THRESHOLDS`（T4 已有）+ skill 里镜像 `0.7 / 0.65 / 0.6` 与「返工上限 2」，加一条测试断言 skill 里这几个数在 | 策略要外置可改，但执行口径只能一份；测试防两边漂移 | 低 |
-| `outfit_archive` 默认归档该记录全部候选，可传 `files` 只归档选的几张 | 用户说「这几张留着」时够用；默认全归档符合「先都留着」 | 低 |
+| `outfit_archive` 归档该记录**全部**候选（不接受只挑几张） | 与 T4 面板「归档结果」保持一致；`files` 选择归档要改流水线接口，本卡不做 | 低 |
+| P3 按需补调候选：`count` 张候选最多调 `count` 次，补不到就在段记录写明「上游只回了 N 张」 | 实测火山 seedream 带参考图时 `n=2` 只回 1 张，只发一次 `n=count` 永远拿不到 ≥2 张 | 低 |
+| seedream 比例映射成像素（`3:4 → 1152x1536`、短边 ≥1024）；只有真认不出的串才退 `1024x1024` | 方舟按像素收尺寸，以前比例认不出就默默出方图，报告里的「3:4」是假话 | 低 |
+| 预算公式改成 `1 +（件数 + 候选张数）×(1 + 返工上限)` | 返工从坏段起重算，一次返工要「件数 + 候选」次；旧公式只留 2 次，真机返工必烧穿 | 中 |
+| 评审模型下拉的数据源 = 已配渠道的模型，按**协议族**过滤（`seedream` / `nanobanana` / `openai-images` / mock 排除），不按 capability 过滤 | 渠道表单给每个模型都填了 capability（连 chat 模型也带 `sizeStyle`），按能力筛会把 DeepSeek 这类正确候选一起筛掉 | 低 |
 | 工具输出统一 `{ ok, text, …结构化字段 }`：`text` 给人看 / 给 agent 念，结构化字段给 agent 判断 | 一个渲染函数就能兼顾「念给人听」和「机器可用」 | 低 |
 
 ## 待你拍板
@@ -144,7 +151,29 @@ agent：出好了，3 张候选（下图）。用了 3 张素材（外套 / 下�
 ## 实现记录（交付前填）
 
 - 改了哪些文件：
-- 怎么运行：
+  - 新增：`src/tools/index.js`（六个工具定义 / 渠道与模型选取 / 能力闸门 / 记录渲染 / 宿主格式翻译）、`src/tools/resolve.js`（槽位确定性匹配 + 只问 1 个问题）、`src/tools/dsh.js`（动态 import 宿主 `defineTool` 并注册）、`skills/outfit-designer/SKILL.md`（策略）、`test/tools.test.js`
+  - 改了：`src/index.js`（注册工具 + 导出 + 0.5.1）、`cordis.patch.yml`（场景人格改成 T5 的一句话流程）、`src/providers/seedream.js`（比例→像素 `SIZE_ASPECTS`）、`src/pipeline/index.js`（P3 候选补调、预算公式、`#attemptsOf` 读库避免覆盖尝试）、`src/web/client.js`（评审模型改下拉 + `reviewModelOptions`）、`test/pipeline.test.js`（返工上限那条按新预算改断言）、`test/plugin.test.js`（工具注册 + 下拉过滤）、`package.json`、`README.md`、`docs/PIPELINE.md`、`skills/README.md`、`src/tools/README.md`
+- 怎么运行：`node --test --test-concurrency=1 test/*.test.js`；装进 profile：`npm pack` → 包放 `~/.dsh/plugin-packages/82fe8c2f-.../` → profile 里 `corepack pnpm add file:<tgz>`（本机无全局 pnpm）→ 重启 DSH。
 - 验收证据（命令 + 输出 / 点击路径 + 截图）：
+  - 全量测试 **135 passed / 0 failed**（新增 18 条 tools + 2 处 plugin 断言）。
+  - 真机冒烟（火山 `doubao-seedream-5-5-261028`）：`run-576429ed…` 成功，2 次调用，P1 命中 T4 缓存；发现并修掉候选图路径重复拼接。
+  - 原句验收：`run-c8f87fdc…` 成功，**候选 2 张**，实际 1152×1536；调用 4 次（P1 缓存命中、P2×2、P3 补调 1 次）。
+  - QA 真打分（DeepSeek `deepseek-flash`）：`run-c8f87fdc…` 重跑 P4 → `face 0.50 / outer 0.90 / bottom 0.82 / pose 0.72 / artifacts ["text"] → fail`；`run-36ff8d6b…` → `face 0.80 / outer 0.80 / bottom 0.90 / pose 0.72 → pass`。
+  - 不像的脸：`run-20073ac3…`（临时把雨夜街景当正脸）→ `face 0.25` 判 fail → 自动重跑 P1（命中缓存）/外套/下装/P3；报告如实写「不通过（脸不像 0.25）」；该记录撞上预算 bug（已修，见下）。测试用的假脸素材已归档。
+  - 尺寸：请求 `size=1152x1536`，产出 PNG 头就是 1152×1536。
 - 反向验证（改坏了什么、哪条验收发现、恢复后结果）：
+  - 真机第一次跑「候选 2 张」只出 1 张 → 查 `generations/<job>/job.json` 发现请求 `n=2` 但 `files` 只有 1 条 → 证明是上游限制，于是改成补调（不是把 count 直接丢掉）。
+  - 真机「不像的脸」跑到一半记录变 `failed`、P3 还停在 `running` → 定位为预算公式只预留 2 次返工 → 改公式，并让 `test/pipeline.test.js` 从「断言预算烧穿」改成「断言 2 次返工跑完 + 保留 fail 结论」；改前该测试红，改后绿。
+  - 单测抓到一个隐藏问题：同一段连续多次调用时 `#attemptsOf(stageRun)` 读的是内存旧对象，会把前面的尝试覆盖掉 → 改成从库里重读。
 - 未验证 / 已知限制：
+  - 「返工 2 次跑完仍 fail」只有单测覆盖，真机上那次在预算 bug 修复前被打断；要不要再花 ~10 次真跑一轮由用户决定（已用 15 次）。
+  - 面板「评审模型下拉」需要重启 DSH 才能看到（client bundle 随包更新），下拉渲染由 `test/plugin.test.js` 锁住，真机点击需用户确认。
+  - 六个工具出现在会话里同样依赖重启；本会话工具表在启动时已固定。
+  - 火山 seedream 的尺寸下限未实测（只验证了 1024x1024 与 1152x1536 可用）。
+  - `docs/ARCHITECTURE.md` §5.5 与 `docs/RUNS.md` §6 仍写着旧预算公式 `1+件数+1+2`（不在本卡范围，需随后续卡片一起校正）。
+
+## 范围变更记录
+
+- 2026-12-07 用户原话「允许加 test/pipeline.test.js」→ 加 `test/pipeline.test.js`（`vibe_amend_scope`）
+
+- 2026-12-07 用户原话「允许加 src/providers/seedream.js、src/pipeline/index.js、src/web/client.js」→ 加 `src/providers/seedream.js`、加 `src/pipeline/index.js`、加 `src/web/client.js`（`vibe_amend_scope`）

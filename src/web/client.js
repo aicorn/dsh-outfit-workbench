@@ -1519,13 +1519,40 @@ window.__ModuleLoader__.load({
       return chips
     }
 
-    /** 顶部两个页签（图库 / 渠道）。 */
     /** 渠道 × 模型 扁平化成下拉项（右上角「模型」用）。 */
     function modelOptions(snapshot) {
       const options = []
       for (const channel of snapshot?.channels ?? []) {
         for (const model of channel.models ?? []) {
           options.push({ key: `${channel.id}::${model.id}`, channel, model })
+        }
+      }
+      return options
+    }
+
+    /** 生图协议族：这些模型不能当评审（评审要能看图的 chat 模型）。 */
+    const IMAGE_FAMILIES = Object.freeze(['seedream', 'nanobanana', 'openai-images', 'mock'])
+
+    /**
+     * 评审模型的候选（T5 起改成「只能从已配渠道里选」）：
+     * 排除 mock 渠道（假图，不能评审）与**生图协议族**的模型，剩下的就是各渠道里能当 chat 用的模型。
+     * 注意不能按 capability 过滤——渠道表单会给每个模型都填一份能力（连 chat 模型也带 sizeStyle），
+     * 按能力筛会把 deepseek 这类正确候选项一起筛掉。
+     * @param {any[]|null} channels `GET /api/outfit/channels` 的 channels
+     * @returns {Array<{ key: string, channel: any, model: any, label: string }>}
+     */
+    function reviewModelOptions(channels) {
+      const options = []
+      for (const channel of channels ?? []) {
+        if (channel.isMock === true) continue
+        for (const model of channel.models ?? []) {
+          if (IMAGE_FAMILIES.includes(model.family)) continue
+          options.push({
+            key: `${String(channel.endpoint ?? '').replace(/\/+$/, '')}::${model.id}`,
+            channel,
+            model,
+            label: `${channel.name} · ${model.id}`,
+          })
         }
       }
       return options
@@ -2248,11 +2275,18 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** 评审模型配置（P4 的前提）：端点 + 模型名 + 密钥。 */
+    /**
+     * 评审模型配置（P4 的前提）。
+     *
+     * T5 起**只能从已配渠道的模型里下拉选**（不再手打端点和模型名）：
+     * 选中哪条就自动用那个渠道的端点 + 那个模型名；密钥还是粘一次（渠道密钥是脱敏的，
+     * 面板拿不到原文，不替你搬运）。
+     */
     function ReviewModelDrawer(props) {
       const { review, onClose, onSaved } = props
-      const [endpoint, setEndpoint] = useState(review?.endpoint ?? '')
-      const [model, setModel] = useState(review?.model ?? '')
+      const savedKey = review?.endpoint && review?.model ? `${String(review.endpoint).replace(/\/+$/, '')}::${review.model}` : ''
+      const [channels, setChannels] = useState(null)
+      const [selection, setSelection] = useState(savedKey)
       const [key, setKey] = useState('')
       const [busy, setBusy] = useState(false)
       const [error, setError] = useState('')
@@ -2266,10 +2300,41 @@ window.__ModuleLoader__.load({
         return () => window.removeEventListener('keydown', onKeyDown)
       }, [onClose])
 
+      useEffect(() => {
+        let alive = true
+        requestJson(API.channels)
+          .then((data) => {
+            if (alive) setChannels(data.channels ?? [])
+          })
+          .catch((err) => {
+            if (alive) setError(err.message)
+          })
+        return () => {
+          alive = false
+        }
+      }, [])
+
+      const options = reviewModelOptions(channels)
+      // 已保存的模型如果不在下拉里（比如以前手填的、或渠道被删了），也留一条，
+      // 别让用户看不出「当前到底在用哪个」。
+      if (savedKey !== '' && !options.some((option) => option.key === savedKey)) {
+        options.push({
+          key: savedKey,
+          channel: { endpoint: review.endpoint, name: '当前配置' },
+          model: { id: review.model },
+          label: `当前配置 · ${review.model}`,
+        })
+      }
+      const chosen = options.find((option) => option.key === selection) ?? null
+
       const save = async () => {
+        if (chosen === null) {
+          setError('先在下拉里选一个模型；一个可选的都没有时，先去「渠道」页签配一个能看图的 chat 模型。')
+          return
+        }
         setBusy(true)
         try {
-          const body = { endpoint, model, enabled: true }
+          const body = { endpoint: String(chosen.channel.endpoint ?? ''), model: chosen.model.id, enabled: true }
           if (key !== '') body.key = key
           const data = await postJson(API.reviewModel, body)
           await onSaved(data.review)
@@ -2314,15 +2379,23 @@ window.__ModuleLoader__.load({
           ),
           h('div', { style: styles.drawerBody },
             error === '' ? null : h('div', { style: styles.banner('error') }, error),
-            h('div', { style: styles.small }, '必须是「能看图的 chat 模型」（OpenAI 兼容 /chat/completions）。没配时 P4 会明说「未做质检」，不会假装通过。'),
+            h('div', { style: styles.small }, '必须是「能看图的 chat 模型」：只列已配渠道里的模型（生图模型和 mock 已过滤掉）。没配时 P4 会明说「未做质检」，不会假装通过。'),
             h('label', { style: styles.field },
-              h('span', { style: styles.fieldLabel }, '端点（OpenAI 兼容根地址）'),
-              h('input', { style: styles.input, value: endpoint, placeholder: 'https://api.openai.com/v1', onChange: (event) => setEndpoint(event.target.value) }),
+              h('span', { style: styles.fieldLabel }, '模型（来自「渠道」页签）'),
+              h(
+                'select',
+                {
+                  style: styles.input,
+                  value: selection,
+                  onChange: (event) => setSelection(event.target.value),
+                },
+                h('option', { value: '' }, channels === null ? '正在读取渠道…' : options.length === 0 ? '没有可选的模型' : '请选择…'),
+                ...options.map((option) => h('option', { key: option.key, value: option.key }, option.label)),
+              ),
             ),
-            h('label', { style: styles.field },
-              h('span', { style: styles.fieldLabel }, '模型名'),
-              h('input', { style: styles.input, value: model, placeholder: 'gpt-4o-mini', onChange: (event) => setModel(event.target.value) }),
-            ),
+            chosen === null
+              ? h('div', { style: styles.small }, '下拉是空的：去「渠道」页签配一个能看图的 chat 模型（例如 deepseek · deepseek-flash），再回来选。')
+              : h('div', { style: styles.small }, `端点：${chosen.channel.endpoint} · 模型：${chosen.model.id}`),
             h('label', { style: styles.field },
               h('span', { style: styles.fieldLabel }, review?.hasKey === true ? `密钥（已存 ${review.keyMasked}，留空则不改变）` : '密钥'),
               h('input', { style: styles.input, value: key, type: 'password', placeholder: 'sk-…', onChange: (event) => setKey(event.target.value) }),
@@ -3264,6 +3337,8 @@ window.__ModuleLoader__.load({
         isJobActive,
         capabilityChips,
         modelOptions,
+        reviewModelOptions,
+        IMAGE_FAMILIES,
         StudioPanel,
         GeneratePanel,
         ChannelSettingsDrawer,

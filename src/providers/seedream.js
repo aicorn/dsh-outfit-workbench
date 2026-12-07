@@ -8,9 +8,22 @@
 import { GenerationError } from '../domain/generation.js'
 import { assertUpstreamOk, bytesToDataUrl, extractImages, joinApiUrl, redactHeaders, requestJson } from './http-client.js'
 
-/** 尺寸：认 `宽x高`，也认 1K/2K/4K 档；都不认就退回 1024x1024。 */
+/** 尺寸：认 `宽x高`，也认 1K/2K/4K 档；比例（如 3:4）映射成像素；都不认就退回 1024x1024。 */
 const SIZE_PATTERN = /^\d{3,4}x\d{3,4}$/
 const SIZE_TIERS = new Set(['1K', '2K', '4K'])
+
+/**
+ * 比例 → 像素。方舟按像素收尺寸，**不认 `3:4` 这种比例串**：
+ * 以前不认就默默退回 1024x1024，竖构图全变方图（T5 真机发现）。
+ * 短边不小于 1024（1024x1024 已实测可用），长边不超过 4096。
+ */
+export const SIZE_ASPECTS = Object.freeze({
+  '3:4': '1152x1536',
+  '4:3': '1536x1152',
+  '9:16': '1080x1920',
+  '16:9': '1920x1080',
+  '1:1': '1024x1024',
+})
 
 /**
  * @param {string|undefined} size
@@ -20,6 +33,8 @@ export function resolveSeedreamSize(size) {
   const text = String(size ?? '').trim().toUpperCase()
   if (SIZE_PATTERN.test(text.toLowerCase())) return text.toLowerCase()
   if (SIZE_TIERS.has(text)) return text
+  const byAspect = SIZE_ASPECTS[text]
+  if (byAspect !== undefined) return byAspect
   return '1024x1024'
 }
 

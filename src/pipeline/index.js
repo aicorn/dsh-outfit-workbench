@@ -533,7 +533,13 @@ export class RunPipeline {
     const prompts = await this.prompts()
     const steps = this.stepsFor(recipe)
     const garmentCount = steps.filter((step) => step.kind === 'P2').length
-    const maxCalls = 1 + garmentCount + 1 + REWORK_LIMIT
+    // 预算：P1 一次 + 「换装 + 候选」×（1 次原始 + 返工上限次）。
+    // 为什么不是老的 `1 + 件数 + 1 + 2`：返工是从坏的那一段起重算的——脸不像要重跑 P1，
+    // 后面每件换装与每个候选都得重来，一次返工就要 `件数 + 候选张数` 次调用。
+    // 老公式只预留 2 次，T5 真机上「判 fail → 返工」直接撞预算（记录变 failed、P3 还停在 running）。
+    const candidateCount = Math.max(1, Number(recipe.count ?? 1))
+    const perAttempt = garmentCount + candidateCount
+    const maxCalls = 1 + perAttempt * (1 + REWORK_LIMIT)
 
     /** @type {any} */
     const ctx = {
@@ -727,12 +733,28 @@ export class RunPipeline {
     const prompt = renderTemplate(ctx.prompts.P3.body, {})
     const refs = await this.#refsOf([{ path: previousPath }, envId])
     await this.#startStage(stageRun)
-    const call = await this.#callImage(ctx, stageRun, { prompt, refs, count: ctx.recipe.count })
+    // 候选张数：**按需补调**。上游带参考图时经常只回 1 张（实测火山 seedream：
+    // 请求 n=2 只返回 1 张），所以这里一直补到够数或上游不再给为止。
+    const wanted = Math.max(1, Number(ctx.recipe.count ?? 1))
     const outputs = []
-    for (const [index, file] of call.files.entries()) {
-      const relPath = `${RUNS_DIR}/${ctx.runId}/p3-${stageRun.attemptNo}-${index + 1}.${file.ext}`
-      await this.#writeRunFile(relPath, file.bytes)
-      outputs.push(relPath)
+    for (let round = 0; round < wanted && outputs.length < wanted; round += 1) {
+      const want = wanted - outputs.length
+      const call = await this.#callImage(ctx, stageRun, { prompt, refs, count: want })
+      if (call.files.length === 0) break
+      for (const file of call.files) {
+        const relPath = `${RUNS_DIR}/${ctx.runId}/p3-${stageRun.attemptNo}-${outputs.length + 1}.${file.ext}`
+        await this.#writeRunFile(relPath, file.bytes)
+        outputs.push(relPath)
+      }
+      if (call.files.length >= want) break
+    }
+    if (outputs.length < wanted) {
+      await this.store.patchStageRun(stageRun.id, {
+        notes: [
+          ...(stageRun.notes ?? []),
+          `上游只回了 ${outputs.length} 张（要 ${wanted} 张）；已按能拿到的入账，没有继续硬刷`,
+        ],
+      })
     }
     await this.store.transitionStageRun(stageRun.id, 'succeeded', { at: this.now(), outputPath: outputs[0] ?? null })
     return { path: outputs[0] ?? null, outputs }
@@ -990,8 +1012,18 @@ export class RunPipeline {
     return existing.reduce((max, item) => Math.max(max, item.attemptNo), 0) + 1
   }
 
-  /** @returns {any[]} */
+  /**
+   * 段已记录的调用尝试。从库里重读：同一次执行里可能连着调好几次（P3 补候选），
+   * 只读手里那份旧对象会把前几次的尝试覆盖掉。
+   * @returns {any[]}
+   */
   #attemptsOf(stageRun) {
+    try {
+      const fresh = this.store.getStageRun(stageRun.id)
+      if (fresh !== null && fresh !== undefined) return [...(fresh.attempts ?? [])]
+    } catch {
+      // 读不到就用手里这份，至少别把这次尝试丢掉。
+    }
     return [...(stageRun.attempts ?? [])]
   }
 

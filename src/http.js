@@ -5,6 +5,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { OutfitError } from './domain/errors.js'
+import { GenerationError } from './domain/generation.js'
 
 /** 本机回环地址（本插件所有数据都只属于这台机器）。 */
 const LOOPBACK_ADDRESSES = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
@@ -80,6 +81,20 @@ const STATUS_BY_CODE = Object.freeze({
   'file-too-large': 413,
   'empty-body': 400,
   'invalid-json': 400,
+  'invalid-channel': 400,
+  'invalid-generation': 400,
+  'invalid-job': 400,
+  'channel-disabled': 400,
+})
+
+/** 生图分类错误 → HTTP 状态码（面板按状态码给不同颜色）。 */
+const STATUS_BY_KIND = Object.freeze({
+  auth: 401,
+  quota: 402,
+  unsupported: 400,
+  policy: 400,
+  timeout: 504,
+  upstream: 502,
 })
 
 /**
@@ -90,6 +105,14 @@ const STATUS_BY_CODE = Object.freeze({
 export function respondError(res, error) {
   if (error instanceof RequestError) {
     sendError(res, error.status, error.code, error.message, error.details)
+    return
+  }
+  if (error instanceof GenerationError) {
+    sendError(res, STATUS_BY_KIND[error.kind] ?? 400, error.kind, error.message, {
+      suggestion: error.suggestion,
+      ...(error.detail === undefined ? {} : { detail: error.detail }),
+      ...(error.status === undefined ? {} : { upstreamStatus: error.status }),
+    })
     return
   }
   if (error instanceof OutfitError) {

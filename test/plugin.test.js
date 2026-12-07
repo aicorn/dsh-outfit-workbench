@@ -247,6 +247,7 @@ test('plugin: 渠道页签的组件能在假 React 里渲染出来（不崩、�
 
     render(React.createElement(StudioPanel))
     assert.ok(texts.includes('图库') && texts.includes('生图'), '顶部两个页签要都在')
+    assert.ok(texts.includes('任务中心'), 'T4 要加第三个页签「任务中心」')
 
     // 生图主窗：有渠道快照时，舞台占位 + 右侧控制栏都在（含「出图」按钮与参考图上限提示）
     render(React.createElement(GeneratePanel, { initialSnapshot: snapshot }))
@@ -313,6 +314,139 @@ test('plugin: 渠道页签的组件能在假 React 里渲染出来（不崩、�
     assert.ok(jobStatusText({ status: 'failed', error: { kind: 'quota', message: '额度不足' }, attempts: [{}] }).includes('quota'))
     assert.ok(isJobActive({ status: 'running' }))
     assert.equal(isJobActive({ status: 'succeeded' }), false)
+
+    // ─── 任务中心（T4） ─────────────────────────────────────────────────
+    const { TasksPanel, RunRow, RunDetailDrawer, CreateRunDrawer, ReviewModelDrawer, runLineSummary, runDurationText, reviewLine } =
+      moduleReturn.__internals
+
+    // 空态：不装样子，直接告诉用户下一步点哪
+    texts.length = 0
+    render(React.createElement(TasksPanel))
+    assert.ok(texts.includes('任务中心'))
+    assert.ok(texts.includes('＋ 新建生成记录'))
+    assert.ok(texts.some((text) => text.includes('还没有生成记录')))
+    assert.ok(texts.some((text) => text.includes('评审模型：未配置')), '没配评审模型时要显眼地写出来')
+
+    // 一条成功的记录：状态 / 调用次数 / 缓存 / 操作按钮
+    const succeededRun = {
+      id: 'run-1',
+      title: '秋季通勤',
+      status: 'succeeded',
+      statusLabel: '成功',
+      progress: null,
+      calls: 3,
+      cacheHits: 1,
+      durationMs: 41_000,
+      error: null,
+      archived: false,
+    }
+    texts.length = 0
+    render(React.createElement(RunRow, { run: succeededRun, busy: false, onOpen: () => {}, onCancel: () => {}, onRerun: () => {}, onArchive: () => {} }))
+    assert.ok(texts.includes('成功'))
+    assert.ok(texts.some((text) => text.includes('3 次调用')))
+    assert.ok(texts.some((text) => text.includes('命中 1 次')))
+    assert.ok(texts.includes('整单重跑'))
+    assert.ok(texts.includes('归档'))
+    assert.ok(runLineSummary({ calls: 2, cacheHits: 0, durationMs: 0, error: null }).includes('2 次调用'))
+    assert.equal(runDurationText(41_000), '41s')
+    assert.equal(runDurationText(130_000), '2m10s')
+
+    // 详情：每段输入输出 + 命中缓存 + 只重跑这一件 + 未做质检
+    const detail = {
+      run: { ...succeededRun, id: 'run-1', recipeId: 'recipe-1', stage: 'P4' },
+      summary: { calls: 3, cacheHits: 1, durationMs: 41_000, outputs: 1 },
+      steps: [
+        {
+          key: 'P1',
+          kind: 'P1',
+          slot: null,
+          label: 'P1 模特底图',
+          status: 'succeeded',
+          attemptNo: 1,
+          outputPath: 'modelsheets/abc.png',
+          outputUrl: '/api/outfit/run-file?id=run-1&file=p1-1.png',
+          cacheHit: true,
+          calls: 0,
+          durationMs: 0,
+          inputAssetIds: ['asset-face', 'asset-pose'],
+          notes: ['模特底图命中缓存（同脸同姿势）——这次没调用，也没花钱'],
+          review: null,
+          error: null,
+        },
+        {
+          key: 'P2:product.bottom',
+          kind: 'P2',
+          slot: 'product.bottom',
+          label: 'P2 第 2 件 · 下装',
+          status: 'succeeded',
+          attemptNo: 2,
+          outputPath: 'runs/run-1/p2-product-bottom-2.png',
+          outputUrl: '/api/outfit/run-file?id=run-1&file=p2-product-bottom-2.png',
+          cacheHit: false,
+          calls: 1,
+          durationMs: 9000,
+          inputAssetIds: ['runs/run-1/p2-product-top-1.png', 'asset-bottom'],
+          notes: [],
+          review: null,
+          error: null,
+        },
+        {
+          key: 'P4',
+          kind: 'P4',
+          slot: null,
+          label: 'P4 评审',
+          status: 'succeeded',
+          attemptNo: 1,
+          outputPath: null,
+          outputUrl: null,
+          cacheHit: false,
+          calls: 0,
+          durationMs: 0,
+          inputAssetIds: [],
+          notes: ['没配评审模型'],
+          review: { available: false, reason: '没配评审模型；这张图未做质检，请人工看', verdict: 'unknown', note: '', faceMatch: null, garmentFidelity: [], poseMatch: null, artifacts: [], reworkStage: null, reworkSlot: null },
+          error: null,
+        },
+      ],
+      history: [],
+    }
+    texts.length = 0
+    render(React.createElement(RunDetailDrawer, {
+      detail,
+      busy: false,
+      onClose: () => {},
+      onCancel: () => {},
+      onArchive: () => {},
+      onRerunRun: () => {},
+      onRerunStage: () => {},
+      onRefresh: () => {},
+    }))
+    assert.ok(texts.includes('命中缓存'), '命中缓存那一段要标出来')
+    assert.ok(texts.includes('只重跑这一件'), 'P2 要能只重跑这一件')
+    assert.ok(texts.includes('只重跑这一段'), 'P1/P3/P4 要能只重跑这一段')
+    assert.ok(texts.some((text) => text.includes('第 2 次')), '重跑过的段要显示第几次')
+    assert.ok(texts.some((text) => text.includes('未做质检')), '没配评审模型要明说未质检')
+    assert.ok(texts.includes('整单重跑（新建一条）'))
+    assert.ok(reviewLine({ available: true, verdict: 'pass', faceMatch: 0.86, garmentFidelity: [{ category: '上装', score: 0.78 }], poseMatch: 0.91, note: '' }).includes('通过'))
+    assert.ok(reviewLine({ available: false, reason: '没配评审模型' }).includes('没配评审模型'))
+
+    // 新建抽屉：缺料时按钮灰掉并写明缺什么
+    texts.length = 0
+    render(React.createElement(CreateRunDrawer, { onClose: () => {}, onCreated: async () => {} }))
+    assert.ok(texts.includes('新建生成记录'))
+    assert.ok(texts.some((text) => text.includes('还缺：')), '缺素材要说清缺什么')
+    assert.ok(texts.includes('开始执行'))
+
+    // 评审模型抽屉：填三项 + 测试连通性
+    texts.length = 0
+    render(React.createElement(ReviewModelDrawer, {
+      review: { endpoint: 'https://api.openai.com/v1', model: 'gpt-4o-mini', keyMasked: '****abcd', hasKey: true, ready: true },
+      onClose: () => {},
+      onSaved: async () => {},
+    }))
+    assert.ok(texts.includes('评审模型（P4）'))
+    assert.ok(texts.includes('测试连通性'))
+    assert.ok(texts.some((text) => text.includes('****abcd')), '已存的密钥只显示尾号')
   } finally {
     delete globalThis.window
   }

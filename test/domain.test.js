@@ -120,9 +120,11 @@ test('run: 合法路径 draft → queued → running(P1) → running(P2) → suc
 
 test('run: illegal status transition is rejected', () => {
   const succeeded = createRun({ id: 'run-2', recipeId: 'recipe-1', status: 'succeeded' })
-  const backToRunning = errorOf(() => assertRunTransition('succeeded', 'running'))
-  assert.ok(backToRunning instanceof OutfitError)
-  assert.equal(backToRunning.code, 'illegal-transition')
+  // 成功之后可以「重跑某一段」（T4 的详情页操作），但只能回到 running；
+  // 不能直接从成功改成失败 / 取消，也不能跳过执行再算一次成功。
+  assert.equal(assertRunTransition('succeeded', 'running'), true)
+  assert.equal(errorOf(() => assertRunTransition('succeeded', 'failed')).code, 'illegal-transition')
+  assert.equal(errorOf(() => assertRunTransition('succeeded', 'canceled')).code, 'illegal-transition')
 
   // 直接跳级也不许
   assert.equal(errorOf(() => assertRunTransition('draft', 'succeeded')).code, 'illegal-transition')

@@ -42,6 +42,12 @@ window.__ModuleLoader__.load({
       generate: '/api/outfit/generate',
       generations: '/api/outfit/generations',
       generationFile: '/api/outfit/generation-file',
+      runs: '/api/outfit/runs',
+      run: '/api/outfit/run',
+      runAction: '/api/outfit/run-action',
+      runFile: '/api/outfit/run-file',
+      reviewModel: '/api/outfit/review-model',
+      reviewModelTest: '/api/outfit/review-model-test',
     }
 
     /** 筛选条件存这里（面板关掉再打开，条件还在）。 */
@@ -1552,6 +1558,786 @@ window.__ModuleLoader__.load({
       { slot: 'scene.env', label: '环境' },
     ])
 
+    // ─── 任务中心（T4：生成记录 = 一次出图） ───────────────────────────────
+
+    /** 生成记录状态 → 中文 + 颜色档（与宿主 summarizeRun 的 statusLabel 一致）。 */
+    const RUN_STATUS_TONE = {
+      draft: ['待执行', ''],
+      queued: ['排队中', ''],
+      running: ['执行中', 'warn'],
+      succeeded: ['成功', 'ok'],
+      failed: ['失败', 'err'],
+      canceled: ['已取消', ''],
+    }
+
+    /** 段状态 → 中文。 */
+    const STAGE_STATUS_TEXT = {
+      pending: '等执行',
+      running: '执行中',
+      succeeded: '完成',
+      failed: '失败',
+      skipped: '跳过',
+    }
+
+    /** 毫秒 → 「41s」/「2m10s」。 */
+    function runDurationText(ms) {
+      if (!Number.isFinite(ms) || ms <= 0) return '—'
+      if (ms < 1000) return '<1s'
+      const seconds = Math.round(ms / 1000)
+      if (seconds < 60) return `${seconds}s`
+      return `${Math.floor(seconds / 60)}m${seconds % 60}s`
+    }
+
+    /** 一条记录的一行摘要文字（列表与详情头部共用）。 */
+    function runLineSummary(run) {
+      const bits = [`${run.calls ?? 0} 次调用`]
+      if ((run.cacheHits ?? 0) > 0) bits.push(`命中 ${run.cacheHits} 次`)
+      bits.push(runDurationText(run.durationMs))
+      if (run.error != null) bits.push(`${run.error.kind}：${run.error.message}`)
+      return bits.join(' · ')
+    }
+
+    /** 评审结论 → 一句话（没配评审模型时明说，不假装通过）。 */
+    function reviewLine(review) {
+      if (review === null || review === undefined) return ''
+      if (review.available !== true) return review.reason || '未做质检'
+      const parts = []
+      if (Number.isFinite(review.faceMatch)) parts.push(`脸 ${review.faceMatch.toFixed(2)}`)
+      for (const item of review.garmentFidelity ?? []) parts.push(`${item.category} ${Number(item.score).toFixed(2)}`)
+      if (Number.isFinite(review.poseMatch)) parts.push(`姿势 ${review.poseMatch.toFixed(2)}`)
+      const verdict = review.verdict === 'pass' ? '通过' : review.verdict === 'fail' ? '不过' : '没结论'
+      return `${verdict}${parts.length > 0 ? ` · ${parts.join(' / ')}` : ''}${review.note !== '' ? ` · ${review.note}` : ''}`
+    }
+
+    /** 段的状态徽章（失败时把错误分类也带上）。 */
+    function stageTone(step) {
+      if (step.status === 'failed') return 'err'
+      if (step.status === 'succeeded') return 'ok'
+      return ''
+    }
+
+    /** 素材缩略图 URL（详情里显示「这段当时喂了哪几张图」）。 */
+    function thumbUrl(assetId) {
+      return `${API.assetFile}?id=${encodeURIComponent(assetId)}&which=thumb`
+    }
+
+    /** 输入里既有素材 id 也有上一段产物路径（`runs/...`），分开渲染。 */
+    function isStagePath(value) {
+      return typeof value === 'string' && (value.startsWith('runs/') || value.startsWith('modelsheets/'))
+    }
+
+    /**
+     * 一组「新建记录」里的槽位选择（点一下从图库挑，或当场导入）。
+     * 只有正脸 / 姿势是必填，商品至少一件，环境可空。
+     */
+    const RUN_FORM_SLOTS = Object.freeze([
+      { slot: 'person.face', label: '正脸', required: true },
+      { slot: 'person.pose', label: '姿势', required: true },
+      { slot: 'product.outer', label: '外套' },
+      { slot: 'product.top', label: '上装' },
+      { slot: 'product.bottom', label: '下装' },
+      { slot: 'product.shoes', label: '鞋' },
+      { slot: 'product.hat', label: '帽' },
+      { slot: 'product.socks', label: '袜' },
+      { slot: 'product.bag', label: '包' },
+      { slot: 'scene.env', label: '环境（可空）' },
+    ])
+
+    /**
+     * 任务中心主面板：列表 + 详情 + 新建 + 评审模型配置。
+     */
+    function TasksPanel() {
+      const [runs, setRuns] = useState([])
+      const [reviewReady, setReviewReady] = useState(false)
+      const [review, setReview] = useState(null)
+      const [detail, setDetail] = useState(null)
+      const [creating, setCreating] = useState(false)
+      /** null = 没开；'form' = 编辑评审模型。 */
+      const [reviewOpen, setReviewOpen] = useState(false)
+      const [error, setError] = useState('')
+      const [notice, setNotice] = useState('')
+      const [busy, setBusy] = useState(false)
+
+      const load = useCallback(async () => {
+        try {
+          const data = await requestJson(`${API.runs}?limit=50`)
+          setRuns(data.runs ?? [])
+          setReviewReady(data.reviewReady === true)
+          setError('')
+        } catch (err) {
+          setError(err.message)
+        }
+      }, [])
+
+      useEffect(() => {
+        void load()
+      }, [load])
+
+      // 有记录在跑就每 1.5 秒刷一次；都停了就不发请求。
+      const anyRunning = runs.some((run) => run.status === 'running' || run.status === 'queued')
+      const detailRunning = detail !== null && (detail.run.status === 'running' || detail.run.status === 'queued')
+      useEffect(() => {
+        if (!anyRunning && !detailRunning) return undefined
+        const timer = setTimeout(async () => {
+          await load()
+          if (detail !== null) {
+            try {
+              const data = await requestJson(`${API.run}?id=${encodeURIComponent(detail.run.id)}`)
+              setDetail(data.detail)
+            } catch {
+              /* 下一次再试 */
+            }
+          }
+        }, 1500)
+        return () => clearTimeout(timer)
+      }, [anyRunning, detailRunning, load, detail])
+
+      useEffect(() => {
+        if (notice === '') return undefined
+        const timer = setTimeout(() => setNotice(''), 6000)
+        return () => clearTimeout(timer)
+      }, [notice])
+
+      const openDetail = async (id) => {
+        try {
+          const data = await requestJson(`${API.run}?id=${encodeURIComponent(id)}`)
+          setDetail(data.detail)
+          setError('')
+        } catch (err) {
+          setError(err.message)
+        }
+      }
+
+      /** 发一个操作（取消 / 重跑单段 / 整单重跑 / 归档），成功后刷新列表与详情。 */
+      const act = async (id, action, extra = {}) => {
+        setBusy(true)
+        try {
+          const data = await postJson(API.runAction, { id, action, ...extra })
+          if (data?.run !== undefined) setDetail(data.run)
+          else await openDetail(id)
+          await load()
+          setError('')
+          setNotice(`${action === 'cancel' ? '已取消' : action === 'archive' ? '已归档到图库' : action === 'rerun-run' ? '已新建一条记录并开始跑' : '已开始重跑'}`)
+        } catch (err) {
+          setError(err.message)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const loadReview = async () => {
+        try {
+          const data = await requestJson(API.reviewModel)
+          setReview(data.review)
+        } catch (err) {
+          setError(err.message)
+        }
+      }
+
+      useEffect(() => {
+        void loadReview()
+      }, [])
+
+      return h(
+        'div',
+        { style: styles.page },
+        h(
+          'div',
+          { style: styles.header },
+          h('h2', { style: styles.title }, '任务中心'),
+          h(
+            'button',
+            { type: 'button', style: styles.buttonSmallPrimary, onClick: () => setCreating(true) },
+            '＋ 新建生成记录',
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              style: styles.buttonSmall,
+              onClick: () => {
+                setReviewOpen(true)
+                void loadReview()
+              },
+            },
+            reviewReady ? `评审模型：${review?.model ?? '已配置'}` : '评审模型：未配置',
+          ),
+          h('span', { style: { ...styles.small, marginLeft: 'auto' } }, reviewReady ? 'P4 会真打分' : 'P4 会标「未做质检」，不假装通过'),
+        ),
+        error === '' ? null : h('div', { style: styles.banner('error') }, error),
+        notice === '' ? null : h('div', { style: styles.banner('ok') }, notice),
+        h(
+          'div',
+          { style: styles.body },
+          runs.length === 0
+            ? h(
+                'div',
+                { style: styles.empty },
+                h('div', { style: { fontWeight: 600, marginBottom: '4px' } }, '还没有生成记录'),
+                h('div', null, '点右上角「＋ 新建生成记录」：选正脸 + 姿势 + 至少一件商品，然后开始跑。'),
+              )
+            : h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } }, runs.map((run) => h(RunRow, {
+                key: run.id,
+                run,
+                busy,
+                onOpen: () => openDetail(run.id),
+                onCancel: () => act(run.id, 'cancel'),
+                onRerun: () => act(run.id, 'rerun-run'),
+                onArchive: () => act(run.id, 'archive'),
+              }))),
+        ),
+        detail === null
+          ? null
+          : h(RunDetailDrawer, {
+              detail,
+              busy,
+              onClose: () => setDetail(null),
+              onCancel: () => act(detail.run.id, 'cancel'),
+              onArchive: () => act(detail.run.id, 'archive'),
+              onRerunRun: () => act(detail.run.id, 'rerun-run'),
+              onRerunStage: (step) => act(detail.run.id, 'rerun-stage', { stage: step.kind, slot: step.slot ?? undefined }),
+              onRefresh: () => openDetail(detail.run.id),
+            }),
+        creating
+          ? h(CreateRunDrawer, {
+              onClose: () => setCreating(false),
+              onCreated: async (runId) => {
+                setCreating(false)
+                await load()
+                await openDetail(runId)
+              },
+            })
+          : null,
+        reviewOpen
+          ? h(ReviewModelDrawer, {
+              review,
+              onClose: () => setReviewOpen(false),
+              onSaved: async (saved) => {
+                setReview(saved)
+                setReviewOpen(false)
+                await load()
+                setNotice(saved?.ready === true ? '评审模型已保存（P4 会真打分）' : '已保存，但还缺东西：P4 仍标「未做质检」')
+              },
+            })
+          : null,
+      )
+    }
+
+    /** 列表里的一行。 */
+    function RunRow(props) {
+      const { run, busy, onOpen, onCancel, onRerun, onArchive } = props
+      const [label, tone] = RUN_STATUS_TONE[run.status] ?? [run.status, '']
+      const active = run.status === 'running' || run.status === 'queued'
+      return h(
+        'div',
+        {
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            gap: '10px',
+            padding: '9px 12px',
+            border: `1px solid ${colors.border}`,
+            borderRadius: colors.radiusSm,
+            background: colors.layer,
+            cursor: 'pointer',
+          },
+          onClick: onOpen,
+        },
+        h('span', { style: styles.pill(tone) }, label),
+        h(
+          'div',
+          { style: { flex: '1 1 auto', minWidth: 0 } },
+          h('div', { style: { fontSize: '13px', fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, run.title),
+          h(
+            'div',
+            { style: styles.small },
+            [run.progress === null || run.progress === undefined ? null : run.progress, runLineSummary(run)]
+              .filter((item) => item !== null)
+              .join(' · '),
+          ),
+        ),
+        active
+          ? h('button', {
+              type: 'button',
+              style: styles.buttonSmall,
+              disabled: busy,
+              onClick: (event) => {
+                event.stopPropagation()
+                onCancel()
+              },
+            }, '取消')
+          : null,
+        run.status === 'succeeded' || run.status === 'failed'
+          ? h('button', {
+              type: 'button',
+              style: styles.buttonSmall,
+              disabled: busy,
+              onClick: (event) => {
+                event.stopPropagation()
+                onRerun()
+              },
+            }, '整单重跑')
+          : null,
+        run.status === 'succeeded' && run.archived !== true
+          ? h('button', {
+              type: 'button',
+              style: styles.buttonSmall,
+              disabled: busy,
+              onClick: (event) => {
+                event.stopPropagation()
+                onArchive()
+              },
+            }, '归档')
+          : null,
+        h('button', {
+          type: 'button',
+          style: styles.buttonSmall,
+          onClick: (event) => {
+            event.stopPropagation()
+            onOpen()
+          },
+        }, '详情'),
+      )
+    }
+
+    /** 详情抽屉：四段进度 + 每段输入输出 + 调用次数 + 错误原文 + 操作。 */
+    function RunDetailDrawer(props) {
+      const { detail, busy, onClose, onCancel, onArchive, onRerunRun, onRerunStage, onRefresh } = props
+      const run = detail.run
+      const [label, tone] = RUN_STATUS_TONE[run.status] ?? [run.status, '']
+      const active = run.status === 'running' || run.status === 'queued'
+      useEffect(() => {
+        const onKeyDown = (event) => {
+          if (event.key === 'Escape') onClose()
+        }
+        window.addEventListener('keydown', onKeyDown)
+        return () => window.removeEventListener('keydown', onKeyDown)
+      }, [onClose])
+      return h(
+        'div',
+        { style: styles.drawerLayer, onClick: onClose },
+        h(
+          'div',
+          {
+            style: { ...styles.drawer, width: 'min(720px, 94vw)' },
+            onClick: (event) => event.stopPropagation(),
+          },
+          h(
+            'div',
+            { style: styles.drawerHead },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 } },
+              h('span', { style: { fontSize: '14px', fontWeight: 650, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, run.title),
+              h('span', { style: styles.pill(tone) }, label),
+            ),
+            h('div', { style: { display: 'flex', gap: '6px' } },
+              h('button', { type: 'button', style: styles.buttonSmall, onClick: onRefresh }, '刷新'),
+              h('button', { type: 'button', style: styles.buttonSmall, onClick: onClose }, '关闭'),
+            ),
+          ),
+          h(
+            'div',
+            { style: styles.drawerBody },
+            h('div', { style: styles.small }, runLineSummary(run)),
+            run.error === null
+              ? null
+              : h(
+                  'div',
+                  { style: styles.banner('error') },
+                  h('div', { style: { fontWeight: 600 } }, `失败在 ${run.stage ?? '?'} · ${run.error.kind}`),
+                  h('div', { style: { marginTop: '4px', whiteSpace: 'pre-wrap' } }, run.error.message),
+                ),
+            detail.steps.map((step) => h(StageRow, { key: step.key, step, run, busy, active, onRerunStage })),
+            h(
+              'div',
+              { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '4px' } },
+              active ? h('button', { type: 'button', style: styles.buttonSmall, disabled: busy, onClick: onCancel }, '取消执行') : null,
+              run.status === 'succeeded' || run.status === 'failed'
+                ? h('button', { type: 'button', style: styles.buttonSmall, disabled: busy, onClick: onRerunRun }, '整单重跑（新建一条）')
+                : null,
+              run.status === 'succeeded' && run.archived !== true
+                ? h('button', { type: 'button', style: styles.buttonSmall, disabled: busy, onClick: onArchive }, '归档结果到图库')
+                : null,
+              run.archived === true ? h('span', { style: styles.small }, '已归档到图库') : null,
+            ),
+            h('div', { style: styles.small }, `记录 ${run.id} · 配方 ${run.recipeId}`),
+          ),
+        ),
+      )
+    }
+
+    /** 详情里的一段（P1 / P2 ×N / P3 / P4）。 */
+    function StageRow(props) {
+      const { step, run, busy, active, onRerunStage } = props
+      const rerunnable = !active && step.status !== 'pending'
+      return h(
+        'div',
+        {
+          style: {
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '6px',
+            padding: '9px 10px',
+            border: `1px solid ${colors.border}`,
+            borderRadius: colors.radiusSm,
+            background: colors.layer,
+          },
+        },
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+          h('span', { style: { fontSize: '12.5px', fontWeight: 600 } }, step.label),
+          h('span', { style: styles.pill(stageTone(step)) }, STAGE_STATUS_TEXT[step.status] ?? step.status),
+          step.cacheHit ? h('span', { style: styles.pill('ok') }, '命中缓存') : null,
+          step.calls > 0 ? h('span', { style: styles.small }, `${step.calls} 次调用`) : null,
+          Number.isFinite(step.durationMs) ? h('span', { style: styles.small }, runDurationText(step.durationMs)) : null,
+          step.attemptNo > 1 ? h('span', { style: styles.small }, `第 ${step.attemptNo} 次`) : null,
+          h('span', { style: { flex: '1 1 auto' } }),
+          rerunnable
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  style: styles.buttonSmall,
+                  disabled: busy,
+                  onClick: () => onRerunStage(step),
+                },
+                step.kind === 'P2' ? '只重跑这一件' : '只重跑这一段',
+              )
+            : null,
+        ),
+        h(
+          'div',
+          { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' } },
+          (step.inputAssetIds ?? []).map((item, index) =>
+            isStagePath(item)
+              ? null
+              : h('img', {
+                  key: `in-${index}`,
+                  src: thumbUrl(item),
+                  alt: '输入素材',
+                  style: { width: '42px', height: '56px', objectFit: 'cover', borderRadius: '4px', border: `1px solid ${colors.border}` },
+                }),
+          ),
+          step.outputUrl === null || step.outputUrl === undefined
+            ? null
+            : h('img', {
+                src: step.outputUrl,
+                alt: '这一段产出',
+                style: { width: '48px', height: '64px', objectFit: 'cover', borderRadius: '4px', border: `1px solid ${colors.border}`, marginLeft: 'auto' },
+              }),
+        ),
+        step.notes.length === 0 ? null : h('div', { style: styles.small }, step.notes.join('；')),
+        step.error === null
+          ? null
+          : h('div', { style: { ...styles.small, color: colors.error, whiteSpace: 'pre-wrap' } }, `${step.error.kind}：${step.error.message}`),
+        step.review === null ? null : h('div', { style: styles.small }, reviewLine(step.review)),
+        step.review !== null && step.review.available === true && step.review.verdict === 'fail' && step.review.reworkStage !== null
+          ? h('div', { style: { ...styles.small, color: colors.warn } }, `建议重跑：${step.review.reworkStage}${step.review.reworkSlot === null ? '' : `（${SLOT_SHORT[step.review.reworkSlot] ?? step.review.reworkSlot}）`}`)
+          : null,
+      )
+    }
+
+    /**
+     * 新建生成记录：选好槽位素材 → 点开始。
+     * 缺正脸 / 姿势 / 一件商品时按钮灰掉并写明缺什么（后端也拦）。
+     */
+    function CreateRunDrawer(props) {
+      const { onClose, onCreated } = props
+      const [assets, setAssets] = useState([])
+      const [snapshot, setSnapshot] = useState(null)
+      const [picks, setPicks] = useState({})
+      const [pickingSlot, setPickingSlot] = useState(null)
+      const [title, setTitle] = useState('')
+      const [aspect, setAspect] = useState('3:4')
+      const [count, setCount] = useState(1)
+      const [latencyMs, setLatencyMs] = useState('')
+      const [simulate, setSimulate] = useState('')
+      const [modelKey, setModelKey] = useState('')
+      const [busy, setBusy] = useState(false)
+      const [error, setError] = useState('')
+
+      useEffect(() => {
+        const run = async () => {
+          try {
+            const [assetData, channelData] = await Promise.all([requestJson(API.assets), requestJson(API.channels)])
+            setAssets(assetData.assets ?? [])
+            setSnapshot(channelData)
+          } catch (err) {
+            setError(err.message)
+          }
+        }
+        void run()
+      }, [])
+
+      useEffect(() => {
+        const onKeyDown = (event) => {
+          if (event.key === 'Escape') onClose()
+        }
+        window.addEventListener('keydown', onKeyDown)
+        return () => window.removeEventListener('keydown', onKeyDown)
+      }, [onClose])
+
+      const options = useMemo(() => modelOptions(snapshot), [snapshot])
+      const current = options.find((option) => option.key === modelKey) ?? options[0] ?? null
+      const isMock = current?.channel?.isMock === true
+      const missing = []
+      if (picks['person.face'] === undefined) missing.push('正脸')
+      if (picks['person.pose'] === undefined) missing.push('姿势')
+      if (picks['product.top'] === undefined && picks['product.bottom'] === undefined) missing.push('一件商品（上装或下装）')
+
+      const submit = async () => {
+        if (current === null) {
+          setError('先选一个渠道模型')
+          return
+        }
+        setBusy(true)
+        try {
+          const body = {
+            title,
+            slots: picks,
+            channelId: current.channel.id,
+            modelId: current.model.id,
+            aspect,
+            count,
+            start: true,
+          }
+          if (isMock && latencyMs !== '' && Number.isFinite(Number(latencyMs)) && Number(latencyMs) > 0) body.latencyMs = Number(latencyMs)
+          if (isMock && simulate !== '') body.simulate = simulate
+          const created = await postJson(API.runs, body)
+          await onCreated(created.run.run.id)
+        } catch (err) {
+          setError(err.message)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const assetsOfSlot = (slot) => assets.filter((asset) => asset.slot === slot && asset.archived !== true)
+
+      return h(
+        'div',
+        { style: styles.drawerLayer, onClick: onClose },
+        h(
+          'div',
+          {
+            style: { ...styles.drawer, width: 'min(680px, 94vw)' },
+            onClick: (event) => event.stopPropagation(),
+          },
+          h('div', { style: styles.drawerHead },
+            h('div', { style: { fontSize: '14px', fontWeight: 650 } }, '新建生成记录'),
+            h('button', { type: 'button', style: styles.buttonSmall, onClick: onClose }, '关闭'),
+          ),
+          h(
+            'div',
+            { style: styles.drawerBody },
+            error === '' ? null : h('div', { style: styles.banner('error') }, error),
+            h('div', { style: styles.field },
+              h('span', { style: styles.fieldLabel }, '标题（可空，留空按商品自动起名）'),
+              h('input', { style: styles.input, value: title, placeholder: '例如：秋季通勤', onChange: (event) => setTitle(event.target.value) }),
+            ),
+            h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: '8px' } },
+              RUN_FORM_SLOTS.map((entry) => {
+                const picked = picks[entry.slot]
+                const asset = picked === undefined ? null : assets.find((item) => item.id === picked) ?? null
+                return h(
+                  'div',
+                  {
+                    key: entry.slot,
+                    style: {
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '4px',
+                      padding: '6px',
+                      border: `1px solid ${picked === undefined && entry.required ? colors.warn : colors.border}`,
+                      borderRadius: colors.radiusSm,
+                      background: colors.layer,
+                    },
+                  },
+                  h('div', { style: styles.fieldLabel }, `${entry.label}${entry.required ? ' *' : ''}`),
+                  asset === null
+                    ? h('div', { style: { ...styles.small, padding: '12px 0' } }, assetsOfSlot(entry.slot).length === 0 ? '图库里还没有这个槽位的图' : '未选')
+                    : h('img', { src: thumbUrl(asset.id), alt: entry.label, style: { width: '100%', height: '84px', objectFit: 'cover', borderRadius: '4px' } }),
+                  h('div', { style: { display: 'flex', gap: '4px' } },
+                    h('button', { type: 'button', style: styles.buttonSmall, onClick: () => setPickingSlot(entry.slot) }, asset === null ? '选图' : '换一张'),
+                    asset === null
+                      ? null
+                      : h('button', {
+                          type: 'button',
+                          style: styles.buttonSmall,
+                          onClick: () => setPicks((previous) => {
+                            const next = { ...previous }
+                            delete next[entry.slot]
+                            return next
+                          }),
+                        }, '清空'),
+                  ),
+                )
+              }),
+            ),
+            pickingSlot === null
+              ? null
+              : h(
+                  'div',
+                  { style: { padding: '8px', border: `1px solid ${colors.border2}`, borderRadius: colors.radiusSm } },
+                  h('div', { style: { ...styles.fieldLabel, marginBottom: '6px' } }, `从图库挑「${RUN_FORM_SLOTS.find((item) => item.slot === pickingSlot)?.label ?? pickingSlot}」`),
+                  h('div', { style: styles.grid },
+                    assetsOfSlot(pickingSlot).map((asset) =>
+                      h('button', {
+                        key: asset.id,
+                        type: 'button',
+                        style: { ...styles.card, width: '96px', padding: 0, cursor: 'pointer' },
+                        onClick: () => {
+                          setPicks((previous) => ({ ...previous, [pickingSlot]: asset.id }))
+                          setPickingSlot(null)
+                        },
+                      },
+                        h('img', { src: thumbUrl(asset.id), alt: asset.fileName ?? asset.id, style: { width: '100%', height: '72px', objectFit: 'cover', display: 'block' } }),
+                        h('div', { style: { ...styles.small, padding: '3px 6px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, asset.fileName ?? asset.id),
+                      ),
+                    ),
+                  ),
+                  assetsOfSlot(pickingSlot).length === 0 ? h('div', { style: styles.small }, '这个槽位还没有图：先去「图库」导入并归位。') : null,
+                  h('button', { type: 'button', style: { ...styles.buttonSmall, marginTop: '6px' }, onClick: () => setPickingSlot(null) }, '取消选择'),
+                ),
+            h('div', { style: { display: 'flex', gap: '10px', flexWrap: 'wrap' } },
+              h('label', { style: styles.field },
+                h('span', { style: styles.fieldLabel }, '比例'),
+                h('select', { style: styles.input, value: aspect, onChange: (event) => setAspect(event.target.value) },
+                  ['3:4', '1:1', '4:3', '9:16', '16:9'].map((item) => h('option', { key: item, value: item }, item)),
+                ),
+              ),
+              h('label', { style: styles.field },
+                h('span', { style: styles.fieldLabel }, '候选张数（有环境图时才多出几张）'),
+                h('select', { style: styles.input, value: String(count), onChange: (event) => setCount(Number(event.target.value)) },
+                  ['1', '2'].map((item) => h('option', { key: item, value: item }, item)),
+                ),
+              ),
+              h('label', { style: { ...styles.field, flex: '1 1 220px' } },
+                h('span', { style: styles.fieldLabel }, '渠道模型'),
+                h('select', { style: styles.input, value: current?.key ?? '', onChange: (event) => setModelKey(event.target.value) },
+                  options.map((option) => h('option', { key: option.key, value: option.key }, `${option.channel.name} · ${option.model.id}`)),
+                ),
+              ),
+            ),
+            isMock
+              ? h('div', { style: { display: 'flex', gap: '10px', flexWrap: 'wrap' } },
+                  h('label', { style: styles.field },
+                    h('span', { style: styles.fieldLabel }, '模拟耗时（毫秒，只在 mock 渠道下有）'),
+                    h('input', { style: styles.input, value: latencyMs, placeholder: '例如 800', onChange: (event) => setLatencyMs(event.target.value) }),
+                  ),
+                  h('label', { style: styles.field },
+                    h('span', { style: styles.fieldLabel }, '模拟失败（验收用）'),
+                    h('select', { style: styles.input, value: simulate, onChange: (event) => setSimulate(event.target.value) },
+                      ['', 'auth', 'quota', 'unsupported', 'policy', 'timeout', 'upstream'].map((item) => h('option', { key: item, value: item }, item === '' ? '不模拟' : item)),
+                    ),
+                  ),
+                )
+              : null,
+            h('div', { style: styles.small }, missing.length === 0 ? '齐了：选好模型就能开始。' : `还缺：${missing.join('、')}`),
+          ),
+          h('div', { style: styles.drawerFoot },
+            h('button', { type: 'button', style: styles.buttonSmall, onClick: onClose }, '取消'),
+            h('button', {
+              type: 'button',
+              style: styles.buttonSmallPrimary,
+              disabled: busy || missing.length > 0 || current === null,
+              onClick: submit,
+            }, busy ? '正在开始…' : '开始执行'),
+          ),
+        ),
+      )
+    }
+
+    /** 评审模型配置（P4 的前提）：端点 + 模型名 + 密钥。 */
+    function ReviewModelDrawer(props) {
+      const { review, onClose, onSaved } = props
+      const [endpoint, setEndpoint] = useState(review?.endpoint ?? '')
+      const [model, setModel] = useState(review?.model ?? '')
+      const [key, setKey] = useState('')
+      const [busy, setBusy] = useState(false)
+      const [error, setError] = useState('')
+      const [testResult, setTestResult] = useState('')
+
+      useEffect(() => {
+        const onKeyDown = (event) => {
+          if (event.key === 'Escape') onClose()
+        }
+        window.addEventListener('keydown', onKeyDown)
+        return () => window.removeEventListener('keydown', onKeyDown)
+      }, [onClose])
+
+      const save = async () => {
+        setBusy(true)
+        try {
+          const body = { endpoint, model, enabled: true }
+          if (key !== '') body.key = key
+          const data = await postJson(API.reviewModel, body)
+          await onSaved(data.review)
+        } catch (err) {
+          setError(err.message)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const test = async () => {
+        setBusy(true)
+        try {
+          const data = await postJson(API.reviewModelTest, {})
+          setTestResult(data.ok === true ? `连通 ok${(data.models ?? []).length > 0 ? `：${data.models.slice(0, 5).join(' / ')}` : ''}${data.note ? `（${data.note}）` : ''}` : `连不上：${data.kind ?? ''} ${data.message ?? ''}`)
+        } catch (err) {
+          setTestResult(`连不上：${err.message}`)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const clear = async () => {
+        setBusy(true)
+        try {
+          const data = await postJson(API.reviewModel, { clear: true })
+          await onSaved(data.review)
+        } catch (err) {
+          setError(err.message)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      return h(
+        'div',
+        { style: styles.drawerLayer, onClick: onClose },
+        h('div', { style: { ...styles.drawer, width: 'min(520px, 92vw)' }, onClick: (event) => event.stopPropagation() },
+          h('div', { style: styles.drawerHead },
+            h('div', { style: { fontSize: '14px', fontWeight: 650 } }, '评审模型（P4）'),
+            h('button', { type: 'button', style: styles.buttonSmall, onClick: onClose }, '关闭'),
+          ),
+          h('div', { style: styles.drawerBody },
+            error === '' ? null : h('div', { style: styles.banner('error') }, error),
+            h('div', { style: styles.small }, '必须是「能看图的 chat 模型」（OpenAI 兼容 /chat/completions）。没配时 P4 会明说「未做质检」，不会假装通过。'),
+            h('label', { style: styles.field },
+              h('span', { style: styles.fieldLabel }, '端点（OpenAI 兼容根地址）'),
+              h('input', { style: styles.input, value: endpoint, placeholder: 'https://api.openai.com/v1', onChange: (event) => setEndpoint(event.target.value) }),
+            ),
+            h('label', { style: styles.field },
+              h('span', { style: styles.fieldLabel }, '模型名'),
+              h('input', { style: styles.input, value: model, placeholder: 'gpt-4o-mini', onChange: (event) => setModel(event.target.value) }),
+            ),
+            h('label', { style: styles.field },
+              h('span', { style: styles.fieldLabel }, review?.hasKey === true ? `密钥（已存 ${review.keyMasked}，留空则不改变）` : '密钥'),
+              h('input', { style: styles.input, value: key, type: 'password', placeholder: 'sk-…', onChange: (event) => setKey(event.target.value) }),
+            ),
+            testResult === '' ? null : h('div', { style: styles.banner(testResult.startsWith('连不上') ? 'error' : 'ok') }, testResult),
+          ),
+          h('div', { style: styles.drawerFoot },
+            h('button', { type: 'button', style: styles.buttonDanger, disabled: busy, onClick: clear }, '清除'),
+            h('button', { type: 'button', style: styles.buttonSmall, disabled: busy, onClick: test }, '测试连通性'),
+            h('button', { type: 'button', style: styles.buttonSmallPrimary, disabled: busy, onClick: save }, busy ? '保存中…' : '保存'),
+          ),
+        ),
+      )
+    }
+
     /** 顶部两个页签（图库 / 生图）。 */
     function StudioPanel() {
       const [tab, setTab] = useState('gallery')
@@ -1563,9 +2349,14 @@ window.__ModuleLoader__.load({
           { style: styles.tabStrip },
           h('button', { type: 'button', style: tab === 'gallery' ? styles.tabOn : styles.tab, onClick: () => setTab('gallery') }, '图库'),
           h('button', { type: 'button', style: tab === 'generate' ? styles.tabOn : styles.tab, onClick: () => setTab('generate') }, '生图'),
-          h('span', { style: { ...styles.small, alignSelf: 'center', marginLeft: 'auto' } }, tab === 'gallery' ? '素材与标签' : '选模型 → 出图 → 看大图'),
+          h('button', { type: 'button', style: tab === 'tasks' ? styles.tabOn : styles.tab, onClick: () => setTab('tasks') }, '任务中心'),
+          h(
+            'span',
+            { style: { ...styles.small, alignSelf: 'center', marginLeft: 'auto' } },
+            tab === 'gallery' ? '素材与标签' : tab === 'generate' ? '选模型 → 出图 → 看大图' : '一次出图 = 一条生成记录：看进度 / 重跑单段 / 取消',
+          ),
         ),
-        tab === 'gallery' ? h(GalleryPanel) : h(GeneratePanel),
+        tab === 'gallery' ? h(GalleryPanel) : tab === 'generate' ? h(GeneratePanel) : h(TasksPanel),
       )
     }
 
@@ -2478,6 +3269,14 @@ window.__ModuleLoader__.load({
         ChannelSettingsDrawer,
         ChannelRow,
         ChannelFormDrawer,
+        TasksPanel,
+        RunRow,
+        RunDetailDrawer,
+        CreateRunDrawer,
+        ReviewModelDrawer,
+        runLineSummary,
+        runDurationText,
+        reviewLine,
       },
     }
   },

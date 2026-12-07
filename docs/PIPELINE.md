@@ -138,3 +138,14 @@ prompt: keep the person and the clothes in image 1 exactly the same; replace the
 1. 是否需要引入换脸 / 换装专用模型做后处理（依赖 T6 实测结论）。
 2. P3 是否可以与 P2 最后一轮合并成一次调用（省一次钱，但会削弱「只改背景」的约束）。
 3. 素材是否需要「授权 / 版权」字段（商用前需要，v1 暂不做）。
+
+## 9. 实现记录（T4 落地）
+
+- **缓存键**：`sha256(faceId, poseId, aspect, model, promptVersion)` 前 16 位；`promptVersion` 取 `prompts/p1-base.md` 的 `version`。换五项里任何一个都不命中（`src/pipeline/modelsheet.js`）。
+- **P2 顺序**：写死在 `GARMENT_ORDER`（外套→上装→下装→鞋→帽→袜→包→配饰），只对配方里真有的槽位出轮次。
+- **P3 跳过**：没选 `scene.env` 时该段标 `skipped`、不动图、不花钱，成品直接用最后一轮换装（与 §4.3 的「不阻塞」一致）。
+- **P4 阈值**：与本文 §2 一致，落在 `src/pipeline/review.js` 的 `REVIEW_THRESHOLDS`；返工上限 `REWORK_LIMIT = 2`。
+- **预算**：`1 + 件数 + 1 + 2`，超限抛 `budget_exhausted` 并把记录置 `failed`（不吞掉已经产出的段）。
+- **失败重试**：仍由 T3 队列执行（`timeout` / `upstream` 各重试 1 次，其余不重试），流水线只负责把分类与原文写进段记录。
+- 状态机、缓存命中、重跑单段、取消、预算的实测证据见 [`docs/RUNS.md`](RUNS.md)。
+

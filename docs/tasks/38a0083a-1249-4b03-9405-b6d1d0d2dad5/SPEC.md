@@ -7,6 +7,7 @@
 > 所有改动（含微改）都写完整 SPEC；微改可以短，但下面结构不能少。
 
 - 范围（本任务可写）：`package.json`、`src/index.js`、`src/domain/run.js`、`src/domain/index.js`、`src/domain/recipe.js`、`src/store/store.js`、`src/store/settings.js`、`src/pipeline/index.js`、`src/pipeline/prompts.js`、`src/pipeline/modelsheet.js`、`src/pipeline/review.js`、`src/pipeline/README.md`、`src/routes/runs.js`、`src/routes/settings.js`、`src/web/client.js`、`prompts/README.md`、`prompts/p1-base.md`、`prompts/p2-garment.md`、`prompts/p3-scene.md`、`prompts/p4-review.md`、`test/pipeline.test.js`、`test/modelsheet.test.js`、`test/runs-routes.test.js`、`test/settings.test.js`、`test/plugin.test.js`、`docs/RUNS.md`、`docs/PIPELINE.md`、`README.md`、`docs/tasks/38a0083a-1249-4b03-9405-b6d1d0d2dad5/SPEC.md`、`test/domain.test.js`
+- 完成：2026-12-07
 
 ## 用户目标
 

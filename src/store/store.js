@@ -6,14 +6,21 @@
  * 2. 单写队列：所有改动串行化，10 个并发写不会互相覆盖或写坏；
  * 3. 校验在领域层，存储层只落「已经校验过的对象」——非法输入抛错且不落盘。
  */
-import { mkdir, readFile, rm } from 'node:fs/promises'
+import { mkdir, readFile, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { OutfitError, assertOutfit } from '../domain/errors.js'
 import { createAsset, updateAssetRecord } from '../domain/asset.js'
 import { createTag, countTagUsage, hasSameNameTag, normalizeTagName } from '../domain/tag.js'
 import { slotsOfGroup } from '../domain/slots.js'
 import { createRecipe } from '../domain/recipe.js'
-import { createRun, createStageRun, transitionRun, transitionStageRun } from '../domain/run.js'
+import {
+  createRun,
+  createStageRun,
+  patchRunRecord,
+  patchStageRunRecord,
+  transitionRun,
+  transitionStageRun,
+} from '../domain/run.js'
 import { writeBinaryAtomic, writeJsonAtomic } from './atomic.js'
 
 /** 索引格式版本（迁移时按它分支）。 */
@@ -48,6 +55,8 @@ export class OutfitStore {
     this.queue = Promise.resolve()
     /** 已经落盘的次数（测试用来确认「真的写了」）。 */
     this.writeCount = 0
+    /** 最近一次读到 / 写下的磁盘指纹（`mtime:size`），用来发现别的进程改过。 */
+    this.diskStamp = null
   }
 
   /**
@@ -88,7 +97,9 @@ export class OutfitStore {
       })
     }
     const index = { ...emptyIndex(), ...parsed }
-    return new OutfitStore(dir, index)
+    const store = new OutfitStore(dir, index)
+    store.diskStamp = await store.#stampOf()
+    return store
   }
 
   /** 索引文件的完整路径。 */
@@ -127,23 +138,85 @@ export class OutfitStore {
   async save() {
     return this.#exclusive(async () => {
       await writeJsonAtomic(this.indexPath, this.index)
+      this.diskStamp = await this.#stampOf()
       this.writeCount += 1
     })
   }
 
   /**
-   * 改索引：先校验并改内存，再原子落盘；校验失败时内存与磁盘都不变。
+   * 改索引：**先跟磁盘对齐**（别的进程写过就重读），再校验并改内存，最后原子落盘。
+   *
+   * 为什么要先对齐：插件面板、命令行脚本、验收脚本都可能同时开着一份 `index.json`。
+   * 不重读就会拿着启动时的旧内存盖回去，把别人刚写的记录整段抹掉（T4 真机验收时踩到过）。
+   *
    * @template T
    * @param {(index: ReturnType<typeof emptyIndex>) => T} mutate
    * @returns {Promise<T>}
    */
   async #mutate(mutate) {
     return this.#exclusive(async () => {
+      await this.#reloadIfChanged()
       const result = mutate(this.index)
       await writeJsonAtomic(this.indexPath, this.index)
+      this.diskStamp = await this.#stampOf()
       this.writeCount += 1
       return result
     })
+  }
+
+  /**
+   * 磁盘上的索引指纹（mtime + 大小）；拿不到就是 `missing`。
+   * @returns {Promise<string>}
+   */
+  async #stampOf() {
+    const info = await stat(this.indexPath).catch(() => null)
+    return info === null ? 'missing' : `${info.mtimeMs}:${info.size}`
+  }
+
+  /**
+   * 磁盘变了就把索引重读进当前实例（**不换对象**：流水线持有的是同一份 store）。
+   * 只在写队列里调用，避免和落盘交叉。
+   * @returns {Promise<boolean>} 是否真的重读了
+   */
+  async #reloadIfChanged() {
+    const stamp = await this.#stampOf()
+    if (stamp === this.diskStamp) return false
+    let text
+    try {
+      text = await readFile(this.indexPath, 'utf8')
+    } catch (error) {
+      if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT') throw error
+      this.index = emptyIndex()
+      this.diskStamp = 'missing'
+      return true
+    }
+    let parsed
+    try {
+      parsed = JSON.parse(text)
+    } catch (error) {
+      throw new OutfitError(
+        'index-corrupt',
+        `${this.indexPath} 不是合法 JSON（${/** @type {Error} */ (error).message}）；为避免丢数据，本次不覆盖它`,
+        { path: this.indexPath },
+      )
+    }
+    if (parsed?.version !== INDEX_VERSION) {
+      throw new OutfitError('index-version', `索引版本 ${parsed?.version} 不认识（本版本只认 ${INDEX_VERSION}）`, {
+        path: this.indexPath,
+        version: parsed?.version,
+      })
+    }
+    this.index = { ...emptyIndex(), ...parsed }
+    this.diskStamp = stamp
+    return true
+  }
+
+  /**
+   * 对外：读之前跟磁盘对齐（面板每次请求调一次就够；已是最新时只多一次 stat）。
+   * @returns {Promise<boolean>}
+   */
+  async refresh() {
+    return this.#exclusive(() => this.#reloadIfChanged())
   }
 
   /** 按素材引用重算每个标签的使用数（不信任存下来的旧值）。 */
@@ -527,14 +600,33 @@ export class OutfitStore {
   }
 
   /**
-   * @param {{ status?: string }} [filter]
+   * @param {{ status?: string, stage?: string, includeArchived?: boolean, limit?: number }} [filter]
    * @returns {any[]}
    */
   listRuns(filter = {}) {
     return Object.values(this.index.runs)
       .filter((run) => (filter.status === undefined ? true : run.status === filter.status))
+      .filter((run) => (filter.stage === undefined ? true : run.stage === filter.stage))
+      .filter((run) => (filter.includeArchived === true ? true : run.archived !== true))
       .sort((a, b) => (a.createdAt === b.createdAt ? a.id.localeCompare(b.id) : b.createdAt.localeCompare(a.createdAt)))
+      .slice(0, Number.isInteger(filter.limit) && filter.limit > 0 ? filter.limit : undefined)
       .map((run) => ({ ...run }))
+  }
+
+  /**
+   * 改生成记录的非状态字段（标题 / 产出 / 调用计数 / 成本备注 / 归档）。
+   * @param {string} id
+   * @param {Record<string, any>} patch
+   * @returns {Promise<any>}
+   */
+  async patchRun(id, patch) {
+    const current = this.index.runs[id]
+    if (current === undefined) throw new OutfitError('not-found', `取不到生成记录：${id}`, { id })
+    const updated = patchRunRecord(current, patch)
+    return this.#mutate((index) => {
+      index.runs[id] = updated
+      return { ...updated }
+    })
   }
 
   /**
@@ -603,6 +695,22 @@ export class OutfitStore {
     const current = this.index.stageRuns[id]
     if (current === undefined) throw new OutfitError('not-found', `取不到段记录：${id}`, { id })
     const updated = transitionStageRun(current, next, options)
+    return this.#mutate((index) => {
+      index.stageRuns[id] = updated
+      return { ...updated }
+    })
+  }
+
+  /**
+   * 改段记录的非状态字段（调用记录 / 缓存命中 / 产出路径 / 说明 / 评审）。
+   * @param {string} id
+   * @param {Record<string, any>} patch
+   * @returns {Promise<any>}
+   */
+  async patchStageRun(id, patch) {
+    const current = this.index.stageRuns[id]
+    if (current === undefined) throw new OutfitError('not-found', `取不到段记录：${id}`, { id })
+    const updated = patchStageRunRecord(current, patch)
     return this.#mutate((index) => {
       index.stageRuns[id] = updated
       return { ...updated }

@@ -6,25 +6,31 @@
  * - 标签管理接口：新建 / 改名 / 合并 / 删除（`src/routes/tags.js`）；
  * - 渠道配置接口：多平台 + 多模型 + 密钥脱敏 + 连通性测试（`src/routes/channels.js`，T3）；
  * - 出图接口：提交 / 查状态 / 列表 / 同源预览（`src/routes/generate.js`，T3）；
+ * - 生成记录接口：新建 / 列表 / 详情 / 重跑单段 / 整单重跑 / 取消 / 归档 / 产物图（`src/routes/runs.js`，T4）；
+ * - 评审模型配置（`src/routes/settings.js`，T4）；
  * - 健康检查：面板状态条与验收都用它确认「插件真的装上了」；
- * - 把领域模型与本地存储出口透出去，供后续卡片（T4 任务中心）复用。
+ * - 把领域模型与本地存储出口透出去，供后续卡片（T5 工具、T7 工作台对接）复用。
  *
  * 图像缩放不在宿主做（零依赖，架构 §3.3）：面板生成 preview / thumb 后上传，
  * 宿主只按文件头校验、原子落盘。
  */
-import { stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { RunPipeline, createPipeline } from './pipeline/index.js'
 import { GenerationQueue } from './providers/queue.js'
 import { makeAssetRoutes } from './routes/assets.js'
 import { makeChannelRoutes } from './routes/channels.js'
 import { makeGenerateRoutes } from './routes/generate.js'
+import { makeRunRoutes } from './routes/runs.js'
+import { makeSettingsRoutes } from './routes/settings.js'
 import { makeTagRoutes } from './routes/tags.js'
 import { openChannels } from './store/channels.js'
 import { openStore } from './store/index.js'
+import { SettingsStore, openSettings, publicReviewConfig } from './store/settings.js'
 
 export { openStore, OutfitStore } from './store/index.js'
 export { openChannels, ChannelStore, CHANNELS_FILE, GENERATIONS_DIR } from './store/channels.js'
+export { openSettings, SettingsStore, SETTINGS_FILE, publicReviewConfig, mergeReviewConfig } from './store/settings.js'
 export * from './domain/index.js'
 export { makeAssetRoutes, GALLERY_PATH, ASSETS_PATH, ASSET_PATH, ASSET_FILE_PATH, ASSETS_BATCH_PATH } from './routes/assets.js'
 export { makeTagRoutes, TAGS_PATH, TAG_PATH, TAG_MERGE_PATH } from './routes/tags.js'
@@ -37,6 +43,31 @@ export {
   publicJob,
   resolveRefs,
 } from './routes/generate.js'
+export {
+  makeRunRoutes,
+  RUNS_PATH,
+  RUN_PATH,
+  RUN_ACTION_PATH,
+  RUN_FILE_PATH,
+  RUN_ACTIONS,
+  publicRunDetail,
+  summarizeRun,
+} from './routes/runs.js'
+export { makeSettingsRoutes, REVIEW_MODEL_PATH, REVIEW_MODEL_TEST_PATH } from './routes/settings.js'
+export {
+  RunPipeline,
+  createPipeline,
+  GARMENT_ORDER,
+  STAGE_LABELS,
+  SLOT_LABELS,
+  REWORK_LIMIT,
+  RUNS_DIR,
+  stepKeyOf,
+  describeGarment,
+} from './pipeline/index.js'
+export { loadPromptSet, promptVersionOf, parsePromptTemplate, renderTemplate } from './pipeline/prompts.js'
+export { ModelSheetCache, modelsheetKey, openModelSheetCache, MODELSHEET_FILE } from './pipeline/modelsheet.js'
+export { requestReview, judgeReview, parseReviewJson, unavailableReview, REVIEW_THRESHOLDS } from './pipeline/review.js'
 export { GenerationQueue, concurrencyFromEnv } from './providers/queue.js'
 export { ADAPTERS, adapterFor, familyOptions, generateWithAdapter } from './providers/index.js'
 
@@ -44,7 +75,7 @@ export { ADAPTERS, adapterFor, familyOptions, generateWithAdapter } from './prov
 export const name = 'outfit-studio'
 
 /** 本包版本：与 package.json 的 version 一致。 */
-export const VERSION = '0.3.6'
+export const VERSION = '0.4.0'
 
 /** 健康检查路径。 */
 export const HEALTH_PATH = '/api/outfit/health'
@@ -104,31 +135,21 @@ export function healthHandler(req, res) {
 }
 
 /**
- * 打开一次、之后复用；`index.json` 变了（灌种子 / 被别的进程改过）就重开，
- * 免得面板一直看着旧数据。
+ * 打开一次、之后复用；每次使用前跟磁盘对齐（`refresh()`），
+ * 别的进程（命令行脚本 / 验收脚本）写过索引也能看到，不会拿旧内存盖掉别人的记录。
+ *
+ * 注意：这里必须复用**同一个实例**——流水线握着它做累加记账，换对象会丢状态。
  * @param {{ dir?: string }} [options]
  * @returns {() => Promise<any>}
  */
 export function createStoreProvider(options = {}) {
   const dir = options.dir ?? DEFAULT_DATA_DIR
-  const indexPath = join(dir, 'index.json')
-  /** @type {{ store: any, stamp: string } | null} */
+  /** @type {Promise<any>|null} */
   let cached = null
-
-  const stampOf = async () => {
-    try {
-      const info = await stat(indexPath)
-      return `${info.mtimeMs}:${info.size}`
-    } catch {
-      return 'missing'
-    }
-  }
-
   return async function getStore() {
-    const stamp = await stampOf()
-    if (cached !== null && cached.stamp === stamp) return cached.store
-    const store = await openStore({ dir })
-    cached = { store, stamp: await stampOf() }
+    if (cached === null) cached = openStore({ dir })
+    const store = await cached
+    await store.refresh()
     return store
   }
 }
@@ -148,6 +169,8 @@ export function createRoutes(deps) {
     ...makeTagRoutes(deps),
     ...makeChannelRoutes(deps),
     ...makeGenerateRoutes(deps),
+    ...makeRunRoutes(deps),
+    ...makeSettingsRoutes(deps),
   ]
 }
 
@@ -191,14 +214,63 @@ export function createQueueProvider(deps) {
 }
 
 /**
+ * 设置库也只开一次（它持有写队列）。
+ * @param {{ dir?: string }} [options]
+ * @returns {() => Promise<any>}
+ */
+export function createSettingsProvider(options = {}) {
+  const dir = options.dir ?? DEFAULT_DATA_DIR
+  /** @type {Promise<any>|null} */
+  let cached = null
+  return async function getSettings() {
+    if (cached === null) cached = openSettings({ dir })
+    return cached
+  }
+}
+
+/**
+ * 流水线也只开一次（它持有「正在跑哪几条」与取消标记）。
+ * @param {{ getStore: () => Promise<any>, getChannels: () => Promise<any>, getSettings: () => Promise<any>, getQueue: () => Promise<any>, dataDir?: string, promptsDir?: string, fetchImpl?: typeof fetch }} deps
+ * @returns {() => Promise<any>}
+ */
+export function createPipelineProvider(deps) {
+  /** @type {Promise<RunPipeline>|null} */
+  let cached = null
+  return async function getPipeline() {
+    if (cached === null) {
+      cached = (async () => {
+        const [store, channels, settings, queue] = await Promise.all([
+          deps.getStore(),
+          deps.getChannels(),
+          deps.getSettings(),
+          deps.getQueue(),
+        ])
+        return createPipeline({
+          store,
+          channels,
+          settings,
+          queue,
+          dataDir: deps.dataDir,
+          promptsDir: deps.promptsDir,
+          fetchImpl: deps.fetchImpl,
+        })
+      })()
+    }
+    return cached
+  }
+}
+
+/**
  * 插件体：注册数据路由，随插件卸载自动摘掉。
  * @param {any} ctx cordis 上下文
  */
 export function apply(ctx) {
   const getStore = createStoreProvider()
   const getChannels = createChannelProvider()
+  const getSettings = createSettingsProvider()
   const getQueue = createQueueProvider({ getChannels })
-  const routes = createRoutes({ getStore, getChannels, getQueue })
+  const getPipeline = createPipelineProvider({ getStore, getChannels, getSettings, getQueue })
+  const routes = createRoutes({ getStore, getChannels, getQueue, getSettings, getPipeline })
   ctx.effect(
     () => {
       const disposers = routes.map((route) => ctx.webServer.register(route))

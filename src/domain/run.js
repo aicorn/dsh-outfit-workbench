@@ -21,7 +21,9 @@ export const RUN_TRANSITIONS = Object.freeze({
   queued: Object.freeze(['running', 'canceled']),
   running: Object.freeze(['running', 'succeeded', 'failed', 'canceled']),
   failed: Object.freeze(['running', 'canceled']),
-  succeeded: Object.freeze([]),
+  // 成功之后仍然可以「重跑某一段」（流水线 §5 的详情页操作）：只放开回到 running，
+  // 不能直接改回失败 / 取消，也不能再「算成功一次」（必须真的跑完）。
+  succeeded: Object.freeze(['running']),
   canceled: Object.freeze([]),
 })
 
@@ -102,6 +104,7 @@ export function assertRunTransition(from, to) {
  * @property {number} calls 真实调用次数
  * @property {number} cacheHits 命中缓存次数
  * @property {string} costNote 成本备注（人话）
+ * @property {boolean} archived 归档（归档结果到图库后置 true）
  * @property {RunError} error 失败原因（保留原文）
  */
 
@@ -137,6 +140,7 @@ export function createRun(input) {
     calls: Number.isFinite(raw.calls) && raw.calls >= 0 ? Math.round(raw.calls) : 0,
     cacheHits: Number.isFinite(raw.cacheHits) && raw.cacheHits >= 0 ? Math.round(raw.cacheHits) : 0,
     costNote: typeof raw.costNote === 'string' ? raw.costNote : '',
+    archived: raw.archived === true,
     error: raw.error !== null && typeof raw.error === 'object'
       ? { kind: String(raw.error.kind ?? 'unknown'), message: String(raw.error.message ?? '') }
       : null,
@@ -175,6 +179,22 @@ export function transitionRun(run, next, options = {}) {
 }
 
 /**
+ * 给生成记录打补丁（只认这几个字段；状态仍走 `transitionRun`）。
+ * @param {Run} run
+ * @param {{ title?: string, outputs?: string[], calls?: number, cacheHits?: number, costNote?: string, archived?: boolean }} patch
+ * @returns {Run}
+ */
+export function patchRunRecord(run, patch) {
+  assertOutfit(patch !== null && typeof patch === 'object', 'invalid-run', 'patchRunRecord 需要一个对象')
+  const allowed = ['title', 'outputs', 'calls', 'cacheHits', 'costNote', 'archived']
+  const raw = /** @type {Record<string, any>} */ (patch)
+  for (const key of Object.keys(raw)) {
+    assertOutfit(allowed.includes(key), 'invalid-run', `生成记录不允许直接改字段 ${key}（允许：${allowed.join(' / ')}）`, { key })
+  }
+  return createRun({ ...run, ...raw })
+}
+
+/**
  * @typedef {{ providerId?: string|null, model?: string|null, startedAt?: string|null, endedAt?: string|null, error?: RunError }} Attempt
  * @typedef {object} StageRun
  * @property {string} id
@@ -188,9 +208,28 @@ export function transitionRun(run, next, options = {}) {
  * @property {Attempt[]} attempts 每次调用的记录
  * @property {string|null} providerId
  * @property {string|null} model
+ * @property {string|null} slot P2 这一段换的是哪件（`product.top` 等）；P1/P3/P4 为 null
+ * @property {string[]} notes 这一段给用户看的说明（降级 / 跳过原因 / 缓存来源）
+ * @property {StageReview|null} review P4 的评分结果（其余段为 null）
+ * @property {number|null} durationMs 这一段耗时（不含排队）
  * @property {string} createdAt
  * @property {string|null} endedAt
  * @property {RunError} error
+ */
+
+/**
+ * P4 评审结果。
+ * @typedef {object} StageReview
+ * @property {boolean} available 是否真的打了分（没配评审模型时 false）
+ * @property {string} reason 不可用 / 失败原因（人话）
+ * @property {number|null} faceMatch
+ * @property {Array<{ category: string, score: number }>} garmentFidelity
+ * @property {number|null} poseMatch
+ * @property {string[]} artifacts
+ * @property {'pass'|'fail'|'unknown'} verdict
+ * @property {string} note 一句话结论
+ * @property {string|null} reworkStage 建议重跑的段（P1 / P2 / P3）
+ * @property {string|null} reworkSlot 建议重跑的那一件（P2 用）
  */
 
 /**
@@ -239,12 +278,60 @@ export function createStageRun(input) {
     })) : [],
     providerId: typeof raw.providerId === 'string' && raw.providerId.length > 0 ? raw.providerId : null,
     model: typeof raw.model === 'string' && raw.model.length > 0 ? raw.model : null,
+    slot: typeof raw.slot === 'string' && raw.slot.length > 0 ? raw.slot : null,
+    notes: Array.isArray(raw.notes) ? raw.notes.map((note) => String(note)) : [],
+    review: normalizeReview(raw.review),
+    durationMs: Number.isFinite(raw.durationMs) && raw.durationMs >= 0 ? Math.round(raw.durationMs) : null,
     createdAt: typeof raw.createdAt === 'string' && raw.createdAt.length > 0 ? raw.createdAt : new Date(0).toISOString(),
     endedAt: typeof raw.endedAt === 'string' ? raw.endedAt : null,
     error: raw.error !== null && typeof raw.error === 'object'
       ? { kind: String(raw.error.kind ?? 'unknown'), message: String(raw.error.message ?? '') }
       : null,
   }
+}
+
+/**
+ * 把 P4 评审结果收敛成固定形状（缺字段给 null，不猜分数）。
+ * @param {any} raw
+ * @returns {StageReview|null}
+ */
+export function normalizeReview(raw) {
+  if (raw === null || raw === undefined || typeof raw !== 'object') return null
+  const num = (value) => (Number.isFinite(value) ? Number(value) : Number.isFinite(Number(value)) && value !== null && value !== '' ? Number(value) : null)
+  const verdict = ['pass', 'fail', 'unknown'].includes(raw.verdict) ? raw.verdict : 'unknown'
+  const garments = Array.isArray(raw.garmentFidelity)
+    ? raw.garmentFidelity
+        .filter((item) => item !== null && typeof item === 'object')
+        .map((item) => ({ category: String(item.category ?? 'unknown'), score: Number(item.score ?? 0) }))
+    : []
+  return {
+    available: raw.available === true,
+    reason: typeof raw.reason === 'string' ? raw.reason : '',
+    faceMatch: num(raw.faceMatch),
+    garmentFidelity: garments,
+    poseMatch: num(raw.poseMatch),
+    artifacts: Array.isArray(raw.artifacts) ? raw.artifacts.map((item) => String(item)) : [],
+    verdict,
+    note: typeof raw.note === 'string' ? raw.note : '',
+    reworkStage: typeof raw.reworkStage === 'string' && raw.reworkStage.length > 0 ? raw.reworkStage : null,
+    reworkSlot: typeof raw.reworkSlot === 'string' && raw.reworkSlot.length > 0 ? raw.reworkSlot : null,
+  }
+}
+
+/**
+ * 给某一段打补丁（只认这几种字段；状态仍走 `transitionStageRun`，两边不打架）。
+ * @param {StageRun} stageRun
+ * @param {Partial<StageRun>} patch
+ * @returns {StageRun}
+ */
+export function patchStageRunRecord(stageRun, patch) {
+  assertOutfit(patch !== null && typeof patch === 'object', 'invalid-stage', 'patchStageRunRecord 需要一个对象')
+  const allowed = ['inputAssetIds', 'outputPath', 'cacheHit', 'attempts', 'providerId', 'model', 'notes', 'review', 'durationMs']
+  const raw = /** @type {Record<string, any>} */ (patch)
+  for (const key of Object.keys(raw)) {
+    assertOutfit(allowed.includes(key), 'invalid-stage', `段记录不允许直接改字段 ${key}（允许：${allowed.join(' / ')}）`, { key })
+  }
+  return createStageRun({ ...stageRun, ...raw })
 }
 
 /**

@@ -451,3 +451,42 @@ test('plugin: 渠道页签的组件能在假 React 里渲染出来（不崩、�
     delete globalThis.window
   }
 })
+
+test('plugin: apply 注册六个 agent 工具，且每个都带 output.schema + render（T5）', async () => {
+  const host = await import('../src/index.js')
+  const registered = []
+  /** @type {any[]} */
+  const definitions = []
+  const ctx = {
+    webServer: { register: () => () => {} },
+    effect(fn) {
+      fn()
+    },
+    tools: {
+      register(tool) {
+        registered.push(tool)
+      },
+    },
+  }
+  host.apply(ctx, {
+    defineTool(definition) {
+      definitions.push(definition)
+      return definition
+    },
+  })
+
+  assert.deepEqual(
+    registered.map((tool) => tool.name),
+    [...host.TOOL_NAMES],
+    '六个工具必须全挂上，名字与 TOOL_NAMES 一致',
+  )
+  assert.equal(registered.length, 6)
+  for (const definition of definitions) {
+    // 架构 §13.6 的硬约束：output 必须是 { schema, render }，否则安装直接失败。
+    assert.equal(typeof definition.output?.schema, 'object')
+    assert.equal(typeof definition.output?.render, 'function')
+    assert.equal(typeof definition.execute, 'function')
+    assert.equal(typeof definition.description, 'string')
+  }
+  assert.equal(host.VERSION, '0.5.0')
+})

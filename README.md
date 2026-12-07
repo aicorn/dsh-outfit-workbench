@@ -10,6 +10,7 @@
 - 素材图库 + 标签管理（T2）：拖拽 / 多选导入 → 8 个分区归位、三档文件（原图 / preview≤1024 / thumb=256，可重建）、受控维度 + 自由标签（单个与批量）、标签组合 + 槽位 + 文件名筛选、标签改名 / 合并 / 删除（级联、显示使用数）、批量移动槽位 / 打标 / 删除（二次确认）；被历史生成记录引用的素材删除走**归档**（`archived=true`），历史仍能打开原图。
 - 渠道配置 + 第三方生图适配层（T3）：面板「渠道」页签可配多个平台（endpoint + 密钥脱敏显示 + 多模型目录 + 连通性测试），三个协议族（OpenAI Images `/images/edits` 多图 + mask、Seedream JSON `image` 数组、nanobanana `aspect_ratio`/`image_size`）+ 不联网的 mock；能力声明 `{text2img, multiRef, refMax, mask, sizeStyle, maxCount}` 与降级；队列并发 1–2、错误六分类、`timeout`/`upstream` 各重试 1 次；出图结果落盘 + 同源 URL 预览。详见 [渠道与适配层](docs/CHANNELS.md)。
 - 四段流水线 + 任务中心（T4）：面板「任务中心」页签里新建一条**生成记录（Run）**，按 `P1 模特底图（带缓存）→ P2 逐件换装（外套→上装→下装→鞋→帽→袜→包）→ P3 场景（无环境图则跳过）→ P4 评审` 跑完；列表看状态与「正在第几段」，详情看每段输入输出 / 调用次数 / 耗时 / 错误原文；可**只重跑某一段**（后面各段跟着重算）、整单重跑、取消（取消后不再发新调用）、归档结果进图库（带 provenance）。没配评审模型时 P4 明说「未做质检」，不假装通过。详见 [生成记录与任务中心](docs/RUNS.md)。
+- Agent 工具 + skill（T5）：会话里说一句话（「用蓝色牛仔外套配黑裤，站在雨夜街头」）就出图——`outfit_resolve_slots` 先挑素材（不花钱）并在缺件时**只问 1 个问题**，`outfit_create_run` 建记录开跑，`outfit_get_run` 每 30–60 秒报一段进度，跑完给 2~4 张候选并说清用了哪些素材 / 命中缓存没有 / 哪段重跑过 / 评审分。策略（槽位降级、模板引用、模型与比例、**QA 阈值 0.7 / 0.65 / 0.6**、返工上限 2、只问 1 个问题）全在 [`skills/outfit-designer/SKILL.md`](skills/outfit-designer/SKILL.md)，改风格不用改代码。工具层见 [`src/tools/README.md`](src/tools/README.md)。
 - 领域模型与本地存储（T1）：槽位、素材、标签、配方、生成记录（`Run` / `StageRun` / `Attempt`），`data/index.json` + `data/assets/<id>/`，原子写 + 单写队列。
 - [架构](docs/ARCHITECTURE.md)：四类素材怎么建模、为什么必须分段出图、第三方 API 怎么适配、agent 与 skill 各自负责什么、「任务（Run）」怎么记录每一次执行。
 - [流水线细节](docs/PIPELINE.md)：每段的提示词模板、缓存键与失效条件、重试与预算、QA 判分、10 组验收样例、排错手册。
@@ -81,6 +82,32 @@ node scripts/seed.mjs --clean --data "$HOME/.dsh/outfit-studio/data"
 | POST | `/api/outfit/review-model-test` | 探评审端点的 `/models`（不产生评审费用） |
 
 记录与段落在 `index.json` 的 `runs` / `stageRuns`，产物在 `<数据目录>/runs/<runId>/`，模特底图缓存在 `<数据目录>/modelsheets/`，评审模型配置在 `<数据目录>/settings.json`。状态机、缓存键、预算与排错见 [生成记录与任务中心](docs/RUNS.md)。
+
+### Agent 工具与 skill（T5）
+
+装好插件后，**任意会话**里都有这六个工具（名字统一 `outfit_` 前缀），配合 `outfit-designer` 技能就能一句话出图：
+
+| 工具 | 干什么 | 花钱 |
+|---|---|---|
+| `outfit_list_assets` | 按槽位 / 标签名 / 文件名列素材（id / 文件名 / 标签） | 否 |
+| `outfit_resolve_slots` | 一句话 → 挑了哪几张、缺哪些、**要问的那一句**（不建记录） | 否 |
+| `outfit_create_run` | 建生成记录并开跑（默认不等结果，返回 `runId`）；缺件 / 渠道不支持换装会被拦住 | 是 |
+| `outfit_get_run` | 状态 / 每段产物 / 调用与缓存次数 / 评审分 / 候选图绝对路径 | 否 |
+| `outfit_rerun_stage` | 只重跑某一段（P2 要带 slot） | 是 |
+| `outfit_archive` | 成功记录的全部候选归档进图库 `output` 槽位（带 provenance） | 否 |
+
+```text
+你：用蓝色牛仔外套配黑裤，站在雨夜街头
+agent：打算用 外套「牛仔外套-浅蓝」/ 下装「黑直筒裤」/ 环境「雨夜街景」/ 正脸 + 姿势，比例 3:4，出 2 张 → 开始跑
+       P1 ✅（命中缓存）→ P2 外套 ✅ → P2 下装 ⏳ …
+```
+
+- 缺素材：**只问 1 个问题**（"上装没了，先用外套顶上还是你补一张？"），不连环追问。
+- 渠道不支持换装（例如只有文生图的 `glm-image`，`refMax=0`）：在建记录**之前**拒绝，说清原因并建议换渠道，不产生任何调用。
+- 没配评审模型：照常出图，报告里明写「未做质检，请人工看」，不给「通过」结论。
+- 每次出图只建一条记录；不合格只重跑坏的那一段，返工上限 2 次。
+
+策略细节（阈值、降级表、报告格式、失败怎么说）在 [`skills/outfit-designer/SKILL.md`](skills/outfit-designer/SKILL.md)；工具实现与契约在 [`src/tools/README.md`](src/tools/README.md)。
 
 图像缩放不在宿主做（零依赖）：面板用浏览器 canvas 生成 preview / thumb，宿主只按**文件头**判断是不是图、读宽高、原子落盘——非图片 / 0 字节 / 超 24 MB 一律 400 且一个字节都不写。
 

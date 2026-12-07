@@ -149,3 +149,12 @@ prompt: keep the person and the clothes in image 1 exactly the same; replace the
 - **失败重试**：仍由 T3 队列执行（`timeout` / `upstream` 各重试 1 次，其余不重试），流水线只负责把分类与原文写进段记录。
 - 状态机、缓存命中、重跑单段、取消、预算的实测证据见 [`docs/RUNS.md`](RUNS.md)。
 
+## 10. 实现记录（T5：agent 工具 + skill）
+
+- **分工落地**：工具在 `src/tools/index.js`（怎么调），策略在 `skills/outfit-designer/SKILL.md`（怎么想）。阈值与返工上限两处各写一份（`src/pipeline/review.js` 的 `REVIEW_THRESHOLDS`、`src/pipeline/index.js` 的 `REWORK_LIMIT` + skill 文档），`test/tools.test.js` 断言 skill 里确实出现 `0.70 / 0.65 / 0.60` 与「返工上限 2」，防止只改一边。
+- **语义拆解不调模型**：`src/tools/resolve.js` 只做确定性匹配——槽位关键词表（外套/上装/裤/鞋/帽/袜/包/配饰）+ 标签双向包含打分 + 同分取最近上传。好处：零额外调用、可测；「理解一句话」仍是 agent 的活。
+- **缺件只问 1 个问题**：`buildQuestion()` 只针对第一个缺件给 2–3 个可回答选项，一个问号；剩下的缺件按降级处理（无环境 → P3 棚拍兜底，不追第二问）。
+- **渠道能力闸门提前**：`checkCapability()` 在 `outfit_create_run` 建记录**之前**跑，`multiRef !== true || refMax < 2` 直接拒绝（换装每轮要「底图 + 商品图」两张），错误文案给出换渠道建议——对应架构 §7.3「所有降级必须明说」。
+- **默认不等结果**：`create_run` 默认 `wait=false`（阻塞一次调用要 1–3 分钟，容易撞工具超时），返回 `runId` + 「下一步调 get_run」；skill 规定每 30–60 秒查一次、每段报一句短句。
+- **不新增运行时依赖**：`@deepseek-ai/dsh-tools` 由宿主提供，`src/tools/dsh.js` 里动态 import；加载不到只记一条日志，数据路由照常工作。测试通过 `apply(ctx, { defineTool })` 注入假实现覆盖注册路径。
+

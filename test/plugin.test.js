@@ -178,6 +178,8 @@ test('plugin: 渠道页签的组件能在假 React 里渲染出来（不崩、�
 
     /** 渲染出来的文本节点（用来断言文案真的出现了）。 */
     const texts = []
+    /** 渲染出来的 <img> src（用来断言「送审的图」真的画出来了）。 */
+    const images = []
     /**
      * 递归「渲染」：函数组件直接调用，字符串继续下钻。
      * @param {any} node
@@ -192,6 +194,7 @@ test('plugin: 渠道页签的组件能在假 React 里渲染出来（不崩、�
         texts.push(String(node))
         return
       }
+      if (node.type === 'img' && typeof node.props?.src === 'string') images.push(node.props.src)
       if (typeof node.type === 'function') {
         render(node.type({ ...node.props, children: node.children }))
         return
@@ -447,7 +450,177 @@ test('plugin: 渠道页签的组件能在假 React 里渲染出来（不崩、�
     assert.ok(texts.includes('评审模型（P4）'))
     assert.ok(texts.includes('测试连通性'))
     assert.ok(texts.some((text) => text.includes('****abcd')), '已存的密钥只显示尾号')
+
+    // T5：评审模型只能从已配渠道的模型里下拉选（生图模型 / mock 过滤掉）——
+    // 选 B 的实现：不再有「端点」「模型名」两个手填框，改成下拉。
+    const { reviewModelOptions, IMAGE_FAMILIES } = moduleReturn.__internals
+    const reviewOptions = reviewModelOptions([
+      { id: 'channel-mock', name: '内置 mock', endpoint: 'mock://x', isMock: true, models: [{ id: 'mock-ok', family: 'mock' }] },
+      {
+        id: 'channel-ds',
+        name: 'deepseek',
+        endpoint: 'https://api.deepseek.com/',
+        isMock: false,
+        // 渠道表单会给每个模型都填一份能力（连 chat 模型也带 sizeStyle）——不能被它筛掉
+        models: [{ id: 'deepseek-flash', family: 'openai-compatible', capability: { sizeStyle: 'tier' } }],
+      },
+      {
+        id: 'channel-ark',
+        name: '火山',
+        endpoint: 'https://ark.cn-beijing.volces.com/api/v3',
+        isMock: false,
+        models: [{ id: 'doubao-seedream-5-5', family: 'seedream', capability: { sizeStyle: 'wh_px' } }],
+      },
+    ])
+    assert.deepEqual(reviewOptions.map((option) => option.model.id), ['deepseek-flash'], '生图模型与 mock 不能当评审模型')
+    assert.equal(reviewOptions[0].key, 'https://api.deepseek.com::deepseek-flash', '选中后要能带出端点')
+    assert.ok(IMAGE_FAMILIES.includes('seedream'))
+
+    // T5：调试模式——notes 里的 `debug:` 行要能被拆出来（默认不显示，开了才渲染）
+    const { splitNotes } = moduleReturn.__internals
+    const debugInfo = { stage: 'P2', slot: 'product.top', prompt: 'The person in image 1 …', model: 'seedream', size: '3:4', count: 1, refs: [{ label: 'p1-1.png' }] }
+    const split = splitNotes(['这件商品的标签不全', `debug:${JSON.stringify(debugInfo)}`, '不是 JSON 的 debug:xx'])
+    assert.deepEqual(split.plain, ['这件商品的标签不全', '不是 JSON 的 debug:xx'], '坏掉的 debug 行要退回普通说明，不能吞掉')
+    assert.equal(split.debug.length, 1)
+    assert.equal(split.debug[0].prompt, debugInfo.prompt)
+
+    // T5：P4「送审的图」要能看见——输入里 `runs/<id>/xxx.png` 这种段产物以前被直接跳过。
+    const { StageRow } = moduleReturn.__internals
+    const p4Step = {
+      key: 'P4',
+      kind: 'P4',
+      slot: null,
+      label: 'P4 评审',
+      status: 'succeeded',
+      attemptNo: 1,
+      inputAssetIds: ['runs/run-1/p3-1-1.png', 'asset-face'],
+      outputPath: null,
+      outputUrl: null,
+      cacheHit: false,
+      calls: 0,
+      durationMs: 0,
+      notes: ['评审模型 deepseek-flash：通过', `debug:${JSON.stringify({ kind: 'review', stage: 'P4', slot: null, prompt: '打分模板', model: 'deepseek-flash', refs: [{ label: 'p3-1-1.png' }] })}`],
+      review: null,
+      error: null,
+    }
+    texts.length = 0
+    images.length = 0
+    render(React.createElement(StageRow, { step: p4Step, run: { id: 'run-1', status: 'succeeded', recipeId: 'r' }, busy: false, active: false, onRerunStage: () => {}, debug: true }))
+    assert.ok(
+      images.some((src) => src.includes('/api/outfit/run-file') && src.includes('p3-1-1') && src.includes('run-1')),
+      `送审的图要画出来，实际 images=${JSON.stringify(images)}`,
+    )
+    assert.ok(texts.some((text) => text.includes('评审提示词')), '开了调试要有提示词折叠块')
+
+    texts.length = 0
+    images.length = 0
+    render(React.createElement(StageRow, { step: p4Step, run: { id: 'run-1', status: 'succeeded', recipeId: 'r' }, busy: false, active: false, onRerunStage: () => {}, debug: false }))
+    assert.ok(!texts.some((text) => text.includes('评审提示词')), '关掉调试就不显示提示词块')
+    assert.ok(!texts.some((text) => text === '打分模板'), '关掉调试连提示词正文也不渲染')
+
+    // T5：新建记录默认不能停在 mock（真机上就是它导致「以为选了真模型，其实出了假图」）
+    const { sortCreateModelOptions } = moduleReturn.__internals
+    const createOptions = sortCreateModelOptions([
+      { key: 'mock::mock-ok', channel: { id: 'mock', name: '内置 mock', isMock: true }, model: { id: 'mock-ok', capability: {} } },
+      { key: 'c::real-swap', channel: { id: 'c', name: '火山', hasKey: true }, model: { id: 'real-swap', capability: { multiRef: true, refMax: 4 } } },
+      { key: 'c::real-no-swap', channel: { id: 'c', name: '智谱', hasKey: true }, model: { id: 'real-no-swap', capability: { multiRef: false, refMax: 0 } } },
+    ])
+    assert.equal(createOptions[0].model.id, 'real-swap', '默认应落在能做换装的真实渠道上')
+    assert.equal(createOptions[createOptions.length - 1].channel.isMock, true, 'mock 排最后')
+
+    // 详情里要能看出「这条记录用的是哪个渠道 · 模型」
+    texts.length = 0
+    render(React.createElement(RunDetailDrawer, {
+      detail: { run: { ...succeededRun, id: 'run-2', status: 'succeeded', recipeId: 'r-2' }, recipe: { providerId: 'channel-mock', model: 'mock-ok', aspect: '3:4', count: 2 }, summary: { calls: 1, cacheHits: 0, durationMs: 1000, outputs: 1 }, steps: [], history: [] },
+      busy: false,
+      debug: false,
+      channelOf: () => ({ id: 'channel-mock', name: '内置 mock', isMock: true }),
+      onClose: () => {},
+      onCancel: () => {},
+      onArchive: () => {},
+      onRerunRun: () => {},
+      onRerunStage: () => {},
+      onRefresh: () => {},
+    }))
+    assert.ok(texts.some((text) => text.includes('渠道 内置 mock')), `详情要显示渠道，实际 ${JSON.stringify(texts.slice(0, 12))}`)
+    assert.ok(texts.some((text) => text.includes('假图')), 'mock 记录要标出来')
+
+    // T5：点图要能放大——面板内灯箱，不依赖 window.open（宿主 webview 会拦）
+    const { ZoomOverlay } = moduleReturn.__internals
+    texts.length = 0
+    images.length = 0
+    render(React.createElement(ZoomOverlay, { url: '/api/outfit/run-file?id=run-1&file=p3-1-1.png', onClose: () => {} }))
+    assert.ok(images.some((src) => src.includes('p3-1-1.png')), `灯箱里要有那张图，实际 ${JSON.stringify(images)}`)
+
+    // StageRow 的图点击后要调 onZoom（而不是 window.open）
+    let zoomed = ''
+    texts.length = 0
+    images.length = 0
+    const zoomTree = StageRow({
+      step: { ...p4Step, notes: [], review: null, outputUrl: '/api/outfit/run-file?id=run-1&file=p3-1-1.png', outputPath: 'runs/run-1/p3-1-1.png' },
+      run: { id: 'run-1', status: 'succeeded', recipeId: 'r' },
+      busy: false,
+      active: false,
+      onRerunStage: () => {},
+      debug: false,
+      onZoom: (url) => {
+        zoomed = url
+      },
+    })
+    const findImages = (node, out = []) => {
+      if (node === null || node === undefined || typeof node !== 'object') return out
+      if (Array.isArray(node)) {
+        for (const child of node) findImages(child, out)
+        return out
+      }
+      if (node.type === 'img') out.push(node)
+      for (const child of node.children ?? []) findImages(child, out)
+      return out
+    }
+    const imgNodes = findImages(zoomTree)
+    assert.ok(imgNodes.length >= 1)
+    for (const node of imgNodes) node.props.onClick?.()
+    assert.ok(zoomed.includes('p3-1-1.png'), `点图应该调 onZoom，实际 zoomed=${zoomed}`)
   } finally {
     delete globalThis.window
   }
+})
+
+test('plugin: apply 注册六个 agent 工具，且每个都带 output.schema + render（T5）', async () => {
+  const host = await import('../src/index.js')
+  const registered = []
+  /** @type {any[]} */
+  const definitions = []
+  const ctx = {
+    webServer: { register: () => () => {} },
+    effect(fn) {
+      fn()
+    },
+    tools: {
+      register(tool) {
+        registered.push(tool)
+      },
+    },
+  }
+  host.apply(ctx, {
+    defineTool(definition) {
+      definitions.push(definition)
+      return definition
+    },
+  })
+
+  assert.deepEqual(
+    registered.map((tool) => tool.name),
+    [...host.TOOL_NAMES],
+    '六个工具必须全挂上，名字与 TOOL_NAMES 一致',
+  )
+  assert.equal(registered.length, 6)
+  for (const definition of definitions) {
+    // 架构 §13.6 的硬约束：output 必须是 { schema, render }，否则安装直接失败。
+    assert.equal(typeof definition.output?.schema, 'object')
+    assert.equal(typeof definition.output?.render, 'function')
+    assert.equal(typeof definition.execute, 'function')
+    assert.equal(typeof definition.description, 'string')
+  }
+  assert.equal(host.VERSION, '0.5.7')
 })

@@ -1519,13 +1519,61 @@ window.__ModuleLoader__.load({
       return chips
     }
 
-    /** 顶部两个页签（图库 / 渠道）。 */
     /** 渠道 × 模型 扁平化成下拉项（右上角「模型」用）。 */
     function modelOptions(snapshot) {
       const options = []
       for (const channel of snapshot?.channels ?? []) {
         for (const model of channel.models ?? []) {
           options.push({ key: `${channel.id}::${model.id}`, channel, model })
+        }
+      }
+      return options
+    }
+
+    /** 生图协议族：这些模型不能当评审（评审要能看图的 chat 模型）。 */
+    const IMAGE_FAMILIES = Object.freeze(['seedream', 'nanobanana', 'openai-images', 'mock'])
+
+    /**
+     * 新建记录的「渠道模型」排序：能做换装的真实渠道排最前，mock 永远排最后。
+     * 为什么：面板以前默认选中第一项，而 mock 恰好排第一 —— 用户不动它就出假图（真机上踩到过）。
+     * @param {Array<{ key: string, channel: any, model: any }>} options
+     * @returns {Array<{ key: string, channel: any, model: any, mockLabel?: boolean }>}
+     */
+    function sortCreateModelOptions(options) {
+      const rank = (option) => {
+        if (option.channel?.isMock === true) return 3
+        const capability = option.model?.capability ?? {}
+        const canSwap = capability.multiRef === true && (capability.refMax ?? 0) >= 2
+        if (option.channel?.hasKey !== false && canSwap) return 0
+        if (option.channel?.hasKey !== false) return 1
+        return 2
+      }
+      return [...options]
+        .map((option, index) => ({ option, index }))
+        .sort((a, b) => rank(a.option) - rank(b.option) || a.index - b.index)
+        .map((item) => item.option)
+    }
+
+    /**
+     * 评审模型的候选（T5 起改成「只能从已配渠道里选」）：
+     * 排除 mock 渠道（假图，不能评审）与**生图协议族**的模型，剩下的就是各渠道里能当 chat 用的模型。
+     * 注意不能按 capability 过滤——渠道表单会给每个模型都填一份能力（连 chat 模型也带 sizeStyle），
+     * 按能力筛会把 deepseek 这类正确候选项一起筛掉。
+     * @param {any[]|null} channels `GET /api/outfit/channels` 的 channels
+     * @returns {Array<{ key: string, channel: any, model: any, label: string }>}
+     */
+    function reviewModelOptions(channels) {
+      const options = []
+      for (const channel of channels ?? []) {
+        if (channel.isMock === true) continue
+        for (const model of channel.models ?? []) {
+          if (IMAGE_FAMILIES.includes(model.family)) continue
+          options.push({
+            key: `${String(channel.endpoint ?? '').replace(/\/+$/, '')}::${model.id}`,
+            channel,
+            model,
+            label: `${channel.name} · ${model.id}`,
+          })
         }
       }
       return options
@@ -1621,6 +1669,12 @@ window.__ModuleLoader__.load({
       return `${API.assetFile}?id=${encodeURIComponent(assetId)}&which=thumb`
     }
 
+    /** 段产物 / 上一轮产物 → 可看的 URL（只认 `runs/<记录id>/xxx.png`，接口也只服务这里）。 */
+    function stageFileUrl(runId, stagePath) {
+      const file = String(stagePath ?? '').split('/').pop() ?? ''
+      return `${API.runFile}?id=${encodeURIComponent(runId)}&file=${encodeURIComponent(file)}`
+    }
+
     /** 输入里既有素材 id 也有上一段产物路径（`runs/...`），分开渲染。 */
     function isStagePath(value) {
       return typeof value === 'string' && (value.startsWith('runs/') || value.startsWith('modelsheets/'))
@@ -1654,6 +1708,25 @@ window.__ModuleLoader__.load({
       const [creating, setCreating] = useState(false)
       /** null = 没开；'form' = 编辑评审模型。 */
       const [reviewOpen, setReviewOpen] = useState(false)
+      /** 看大图（灯箱）：存图片 URL，null = 不显示。 */
+      const [zoom, setZoom] = useState(null)
+      /** 「调试」：开了才显示每段的提示词与请求参数（默认关，不占版面）。 */
+      const [debug, setDebug] = useState(() => {
+        try {
+          return window.localStorage.getItem(DEBUG_KEY) === '1'
+        } catch {
+          return false
+        }
+      })
+      const toggleDebug = () => {
+        const next = !debug
+        setDebug(next)
+        try {
+          window.localStorage.setItem(DEBUG_KEY, next ? '1' : '0')
+        } catch {
+          // 隐私模式 / 无 localStorage：只用本次会话的内存状态。
+        }
+      }
       const [error, setError] = useState('')
       const [notice, setNotice] = useState('')
       const [busy, setBusy] = useState(false)
@@ -1738,6 +1811,23 @@ window.__ModuleLoader__.load({
         void loadReview()
       }, [])
 
+      /** 渠道名字表：详情里要显示「这条记录用的是哪个渠道 · 模型」（mock 标红）。 */
+      const [channels, setChannels] = useState(null)
+      useEffect(() => {
+        let alive = true
+        requestJson(API.channels)
+          .then((data) => {
+            if (alive) setChannels(data.channels ?? [])
+          })
+          .catch(() => {
+            // 拿不到就退回显示渠道 id，不影响其它功能。
+          })
+        return () => {
+          alive = false
+        }
+      }, [])
+      const channelOf = (id) => (channels ?? []).find((channel) => channel.id === id) ?? null
+
       return h(
         'div',
         { style: styles.page },
@@ -1761,6 +1851,16 @@ window.__ModuleLoader__.load({
               },
             },
             reviewReady ? `评审模型：${review?.model ?? '已配置'}` : '评审模型：未配置',
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              style: debug ? { ...styles.buttonSmall, borderColor: colors.accent ?? colors.border, fontWeight: 650 } : styles.buttonSmall,
+              onClick: toggleDebug,
+              title: '显示每段的提示词与请求参数（模型 / 尺寸 / 张数 / 参考图）',
+            },
+            debug ? '调试：开' : '调试：关',
           ),
           h('span', { style: { ...styles.small, marginLeft: 'auto' } }, reviewReady ? 'P4 会真打分' : 'P4 会标「未做质检」，不假装通过'),
         ),
@@ -1791,6 +1891,9 @@ window.__ModuleLoader__.load({
           : h(RunDetailDrawer, {
               detail,
               busy,
+              debug,
+              channelOf,
+              onZoom: setZoom,
               onClose: () => setDetail(null),
               onCancel: () => act(detail.run.id, 'cancel'),
               onArchive: () => act(detail.run.id, 'archive'),
@@ -1820,6 +1923,7 @@ window.__ModuleLoader__.load({
               },
             })
           : null,
+        zoom === null ? null : h(ZoomOverlay, { url: zoom, onClose: () => setZoom(null) }),
       )
     }
 
@@ -1902,8 +2006,12 @@ window.__ModuleLoader__.load({
 
     /** 详情抽屉：四段进度 + 每段输入输出 + 调用次数 + 错误原文 + 操作。 */
     function RunDetailDrawer(props) {
-      const { detail, busy, onClose, onCancel, onArchive, onRerunRun, onRerunStage, onRefresh } = props
+      const { detail, busy, onClose, onCancel, onArchive, onRerunRun, onRerunStage, onRefresh, debug, channelOf, onZoom } = props
       const run = detail.run
+      const recipe = detail.recipe ?? null
+      const channel = recipe === null ? null : (typeof channelOf === 'function' ? channelOf(recipe.providerId) : null)
+      const channelLabel = channel?.name ?? recipe?.providerId ?? ''
+      const isMockRun = channel?.isMock === true
       const [label, tone] = RUN_STATUS_TONE[run.status] ?? [run.status, '']
       const active = run.status === 'running' || run.status === 'queued'
       useEffect(() => {
@@ -1938,6 +2046,19 @@ window.__ModuleLoader__.load({
             'div',
             { style: styles.drawerBody },
             h('div', { style: styles.small }, runLineSummary(run)),
+            recipe === null
+              ? null
+              : h(
+                  'div',
+                  { style: { ...styles.small, color: colors.primary, fontWeight: 600 } },
+                  `渠道 ${channelLabel} · ${recipe.model}`,
+                  h(
+                    'span',
+                    { style: { color: isMockRun ? colors.error : colors.dimmed, fontWeight: isMockRun ? 700 : 400 } },
+                    isMockRun ? '（假图 · 只测流程，不花钱）' : '',
+                  ),
+                  h('span', { style: { color: colors.dimmed, fontWeight: 400 } }, ` · 比例 ${recipe.aspect} · 候选 ${recipe.count} 张`),
+                ),
             run.error === null
               ? null
               : h(
@@ -1946,7 +2067,7 @@ window.__ModuleLoader__.load({
                   h('div', { style: { fontWeight: 600 } }, `失败在 ${run.stage ?? '?'} · ${run.error.kind}`),
                   h('div', { style: { marginTop: '4px', whiteSpace: 'pre-wrap' } }, run.error.message),
                 ),
-            detail.steps.map((step) => h(StageRow, { key: step.key, step, run, busy, active, onRerunStage })),
+            detail.steps.map((step) => h(StageRow, { key: step.key, step, run, busy, active, onRerunStage, debug, onZoom })),
             h(
               'div',
               { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '4px' } },
@@ -1965,10 +2086,127 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** 「调试」开关的记忆键（面板关掉再打开还记着）。 */
+    const DEBUG_KEY = 'outfit.tasks.debug'
+
+    /**
+     * 段的 notes 拆两拨：普通说明（一直显示）与调试信息（`debug:` 前缀，开了调试才显示）。
+     * @param {any[]|null|undefined} notes
+     * @returns {{ plain: string[], debug: any[] }}
+     */
+    function splitNotes(notes) {
+      /** @type {string[]} */
+      const plain = []
+      /** @type {any[]} */
+      const debug = []
+      for (const note of notes ?? []) {
+        if (typeof note !== 'string') continue
+        if (note.startsWith('debug:')) {
+          try {
+            debug.push(JSON.parse(note.slice('debug:'.length)))
+          } catch {
+            plain.push(note)
+          }
+          continue
+        }
+        plain.push(note)
+      }
+      return { plain, debug }
+    }
+
+    /**
+     * 一段的「调试」块：这一段到底发了什么提示词、什么参数。
+     * 默认收起（`<details>`），开了调试才出现在详情里，不占用版面。
+     */
+    function DebugBlock(props) {
+      const { info } = props
+      const refs = Array.isArray(info?.refs) ? info.refs : []
+      const params = [
+        info?.model ? `模型 ${info.model}` : '',
+        info?.size ? `尺寸 ${info.size}` : '',
+        info?.count !== null && info?.count !== undefined ? (info.kind === 'review' ? `送审 ${info.count} 张` : `要 ${info.count} 张`) : '',
+        info?.cacheHit === true ? '命中缓存（没调用）' : '',
+        info?.note ? String(info.note) : '',
+        `参考图 ${refs.length} 张${refs.length > 0 ? `：${refs.map((ref) => ref.label).join(' / ')}` : ''}`,
+      ].filter((item) => item !== '')
+      return h(
+        'details',
+        {
+          style: {
+            ...styles.small,
+            background: colors.layer2,
+            border: `1px solid ${colors.border}`,
+            borderRadius: '4px',
+            padding: '6px 8px',
+          },
+        },
+        h(
+          'summary',
+          { style: { cursor: 'pointer', fontWeight: 600 } },
+          `${info?.kind === 'review' ? '评审提示词' : '提示词'} ▾ ${info?.stage ?? ''}${info?.slot ? ` · ${SLOT_SHORT[info.slot] ?? info.slot}` : ''}`,
+        ),
+        h('div', { style: { marginTop: '4px' } }, params.join(' · ')),
+        h(
+          'pre',
+          {
+            style: {
+              whiteSpace: 'pre-wrap',
+              wordBreak: 'break-word',
+              margin: '6px 0 0',
+              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+              fontSize: '11px',
+              lineHeight: '1.45',
+              userSelect: 'text',
+            },
+          },
+          String(info?.prompt ?? ''),
+        ),
+      )
+    }
+
+    /**
+     * 图放大：面板里自带的灯箱（不用 window.open——宿主 webview 里会被拦，点了没反应）。
+     * 点背景 / 按 Esc 关闭。
+     */
+    function ZoomOverlay(props) {
+      const { url, onClose } = props
+      useEffect(() => {
+        const onKeyDown = (event) => {
+          if (event.key === 'Escape') onClose()
+        }
+        window.addEventListener('keydown', onKeyDown)
+        return () => window.removeEventListener('keydown', onKeyDown)
+      }, [onClose])
+      return h(
+        'div',
+        {
+          style: {
+            position: 'fixed',
+            inset: 0,
+            zIndex: 60,
+            background: 'rgba(0,0,0,0.78)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            cursor: 'zoom-out',
+            padding: '24px',
+          },
+          onClick: onClose,
+          title: '点任意处关闭（Esc）',
+        },
+        h('img', {
+          src: url,
+          alt: '放大预览',
+          style: { maxWidth: '92vw', maxHeight: '92vh', objectFit: 'contain', borderRadius: '6px', boxShadow: '0 8px 32px rgba(0,0,0,0.5)' },
+        }),
+      )
+    }
+
     /** 详情里的一段（P1 / P2 ×N / P3 / P4）。 */
     function StageRow(props) {
-      const { step, run, busy, active, onRerunStage } = props
+      const { step, run, busy, active, onRerunStage, debug: debugOn, onZoom } = props
       const rerunnable = !active && step.status !== 'pending'
+      const notes = splitNotes(step.notes)
       return h(
         'div',
         {
@@ -2008,25 +2246,60 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' } },
-          (step.inputAssetIds ?? []).map((item, index) =>
-            isStagePath(item)
-              ? null
-              : h('img', {
-                  key: `in-${index}`,
-                  src: thumbUrl(item),
-                  alt: '输入素材',
-                  style: { width: '42px', height: '56px', objectFit: 'cover', borderRadius: '4px', border: `1px solid ${colors.border}` },
-                }),
-          ),
+          (step.inputAssetIds ?? []).length === 0
+            ? null
+            : h('span', { style: { ...styles.small, color: colors.dimmed } }, '输入'),
+          (step.inputAssetIds ?? []).map((item, index) => {
+            if (!isStagePath(item)) {
+              const src = thumbUrl(item)
+              return h('img', {
+                key: `in-${index}`,
+                src,
+                alt: '输入素材',
+                title: '点开看大图',
+                onClick: () => onZoom?.(src),
+                style: { width: '42px', height: '56px', objectFit: 'cover', borderRadius: '4px', border: `1px solid ${colors.border}`, cursor: 'zoom-in' },
+              })
+            }
+            // 上一轮产物 / 送审的那张图：以前这里直接跳过，导致「送审的图」根本看不见。
+            const path = String(item)
+            if (!path.startsWith('runs/')) {
+              return h('span', { key: `in-${index}`, style: styles.small }, `（${path.split('/')[0]} 产物，旧记录没留副本）`)
+            }
+            const url = stageFileUrl(run.id, path)
+            return h('img', {
+              key: `in-${index}`,
+              src: url,
+              alt: '送进这一步的图',
+              title: '点开看大图',
+              onClick: () => onZoom?.(url),
+              style: { width: '42px', height: '56px', objectFit: 'cover', borderRadius: '4px', border: `1px solid ${colors.border}`, cursor: 'zoom-in' },
+            })
+          }),
           step.outputUrl === null || step.outputUrl === undefined
             ? null
-            : h('img', {
-                src: step.outputUrl,
-                alt: '这一段产出',
-                style: { width: '48px', height: '64px', objectFit: 'cover', borderRadius: '4px', border: `1px solid ${colors.border}`, marginLeft: 'auto' },
-              }),
+            : h(
+                'div',
+                { style: { marginLeft: 'auto', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '2px' } },
+                h('span', { style: { ...styles.small, color: colors.dimmed } }, '这一步产出'),
+                h('img', {
+                  src: step.outputUrl,
+                  alt: '这一步产出',
+                  title: '点开看大图',
+                  onClick: () => onZoom?.(step.outputUrl),
+                  style: {
+                    width: debugOn ? '128px' : '48px',
+                    height: debugOn ? '170px' : '64px',
+                    objectFit: 'cover',
+                    borderRadius: '4px',
+                    border: `1px solid ${colors.border}`,
+                    cursor: 'zoom-in',
+                  },
+                }),
+              ),
         ),
-        step.notes.length === 0 ? null : h('div', { style: styles.small }, step.notes.join('；')),
+        notes.plain.length === 0 ? null : h('div', { style: styles.small }, notes.plain.join('；')),
+        debugOn ? notes.debug.map((info, index) => h(DebugBlock, { key: `dbg-${index}`, info })) : null,
         step.error === null
           ? null
           : h('div', { style: { ...styles.small, color: colors.error, whiteSpace: 'pre-wrap' } }, `${step.error.kind}：${step.error.message}`),
@@ -2077,7 +2350,7 @@ window.__ModuleLoader__.load({
         return () => window.removeEventListener('keydown', onKeyDown)
       }, [onClose])
 
-      const options = useMemo(() => modelOptions(snapshot), [snapshot])
+      const options = useMemo(() => sortCreateModelOptions(modelOptions(snapshot)), [snapshot])
       const current = options.find((option) => option.key === modelKey) ?? options[0] ?? null
       const isMock = current?.channel?.isMock === true
       const missing = []
@@ -2215,7 +2488,11 @@ window.__ModuleLoader__.load({
               h('label', { style: { ...styles.field, flex: '1 1 220px' } },
                 h('span', { style: styles.fieldLabel }, '渠道模型'),
                 h('select', { style: styles.input, value: current?.key ?? '', onChange: (event) => setModelKey(event.target.value) },
-                  options.map((option) => h('option', { key: option.key, value: option.key }, `${option.channel.name} · ${option.model.id}`)),
+                  options.map((option) => h('option', { key: option.key, value: option.key },
+                    option.channel.isMock === true
+                      ? `${option.channel.name} · ${option.model.id}（假图 · 只测流程）`
+                      : `${option.channel.name} · ${option.model.id}`,
+                  )),
                 ),
               ),
             ),
@@ -2248,11 +2525,18 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** 评审模型配置（P4 的前提）：端点 + 模型名 + 密钥。 */
+    /**
+     * 评审模型配置（P4 的前提）。
+     *
+     * T5 起**只能从已配渠道的模型里下拉选**（不再手打端点和模型名）：
+     * 选中哪条就自动用那个渠道的端点 + 那个模型名；密钥还是粘一次（渠道密钥是脱敏的，
+     * 面板拿不到原文，不替你搬运）。
+     */
     function ReviewModelDrawer(props) {
       const { review, onClose, onSaved } = props
-      const [endpoint, setEndpoint] = useState(review?.endpoint ?? '')
-      const [model, setModel] = useState(review?.model ?? '')
+      const savedKey = review?.endpoint && review?.model ? `${String(review.endpoint).replace(/\/+$/, '')}::${review.model}` : ''
+      const [channels, setChannels] = useState(null)
+      const [selection, setSelection] = useState(savedKey)
       const [key, setKey] = useState('')
       const [busy, setBusy] = useState(false)
       const [error, setError] = useState('')
@@ -2266,10 +2550,41 @@ window.__ModuleLoader__.load({
         return () => window.removeEventListener('keydown', onKeyDown)
       }, [onClose])
 
+      useEffect(() => {
+        let alive = true
+        requestJson(API.channels)
+          .then((data) => {
+            if (alive) setChannels(data.channels ?? [])
+          })
+          .catch((err) => {
+            if (alive) setError(err.message)
+          })
+        return () => {
+          alive = false
+        }
+      }, [])
+
+      const options = reviewModelOptions(channels)
+      // 已保存的模型如果不在下拉里（比如以前手填的、或渠道被删了），也留一条，
+      // 别让用户看不出「当前到底在用哪个」。
+      if (savedKey !== '' && !options.some((option) => option.key === savedKey)) {
+        options.push({
+          key: savedKey,
+          channel: { endpoint: review.endpoint, name: '当前配置' },
+          model: { id: review.model },
+          label: `当前配置 · ${review.model}`,
+        })
+      }
+      const chosen = options.find((option) => option.key === selection) ?? null
+
       const save = async () => {
+        if (chosen === null) {
+          setError('先在下拉里选一个模型；一个可选的都没有时，先去「渠道」页签配一个能看图的 chat 模型。')
+          return
+        }
         setBusy(true)
         try {
-          const body = { endpoint, model, enabled: true }
+          const body = { endpoint: String(chosen.channel.endpoint ?? ''), model: chosen.model.id, enabled: true }
           if (key !== '') body.key = key
           const data = await postJson(API.reviewModel, body)
           await onSaved(data.review)
@@ -2314,15 +2629,23 @@ window.__ModuleLoader__.load({
           ),
           h('div', { style: styles.drawerBody },
             error === '' ? null : h('div', { style: styles.banner('error') }, error),
-            h('div', { style: styles.small }, '必须是「能看图的 chat 模型」（OpenAI 兼容 /chat/completions）。没配时 P4 会明说「未做质检」，不会假装通过。'),
+            h('div', { style: styles.small }, '必须是「能看图的 chat 模型」：只列已配渠道里的模型（生图模型和 mock 已过滤掉）。没配时 P4 会明说「未做质检」，不会假装通过。'),
             h('label', { style: styles.field },
-              h('span', { style: styles.fieldLabel }, '端点（OpenAI 兼容根地址）'),
-              h('input', { style: styles.input, value: endpoint, placeholder: 'https://api.openai.com/v1', onChange: (event) => setEndpoint(event.target.value) }),
+              h('span', { style: styles.fieldLabel }, '模型（来自「渠道」页签）'),
+              h(
+                'select',
+                {
+                  style: styles.input,
+                  value: selection,
+                  onChange: (event) => setSelection(event.target.value),
+                },
+                h('option', { value: '' }, channels === null ? '正在读取渠道…' : options.length === 0 ? '没有可选的模型' : '请选择…'),
+                ...options.map((option) => h('option', { key: option.key, value: option.key }, option.label)),
+              ),
             ),
-            h('label', { style: styles.field },
-              h('span', { style: styles.fieldLabel }, '模型名'),
-              h('input', { style: styles.input, value: model, placeholder: 'gpt-4o-mini', onChange: (event) => setModel(event.target.value) }),
-            ),
+            chosen === null
+              ? h('div', { style: styles.small }, '下拉是空的：去「渠道」页签配一个能看图的 chat 模型（例如 deepseek · deepseek-flash），再回来选。')
+              : h('div', { style: styles.small }, `端点：${chosen.channel.endpoint} · 模型：${chosen.model.id}`),
             h('label', { style: styles.field },
               h('span', { style: styles.fieldLabel }, review?.hasKey === true ? `密钥（已存 ${review.keyMasked}，留空则不改变）` : '密钥'),
               h('input', { style: styles.input, value: key, type: 'password', placeholder: 'sk-…', onChange: (event) => setKey(event.target.value) }),
@@ -3264,6 +3587,9 @@ window.__ModuleLoader__.load({
         isJobActive,
         capabilityChips,
         modelOptions,
+        reviewModelOptions,
+        sortCreateModelOptions,
+        IMAGE_FAMILIES,
         StudioPanel,
         GeneratePanel,
         ChannelSettingsDrawer,
@@ -3272,6 +3598,10 @@ window.__ModuleLoader__.load({
         TasksPanel,
         RunRow,
         RunDetailDrawer,
+        StageRow,
+        DebugBlock,
+        ZoomOverlay,
+        splitNotes,
         CreateRunDrawer,
         ReviewModelDrawer,
         runLineSummary,

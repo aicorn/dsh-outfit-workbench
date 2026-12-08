@@ -234,7 +234,7 @@ test('流水线：失败保留错误分类原文，改好后只重跑该段', as
   }
 })
 
-test('流水线：P4 判 fail 会单段返工，返工超过上限后停在评审段', async () => {
+test('流水线：P4 判 fail 会单段返工，返工到上限就停并如实保留 fail 结论', async () => {
   const failJson = JSON.stringify({
     face_match: 0.2,
     garment_fidelity: [{ category: '上装', score: 0.3 }],
@@ -256,13 +256,20 @@ test('流水线：P4 判 fail 会单段返工，返工超过上限后停在评�
     const created = await seedOutfit(h, { withEnv: true })
     const { run, detail } = await runToEnd(h, created.run.id)
 
-    // 返工 = 重跑 P1（命中缓存不花钱）→ 逐件换装 → 场景；预算 1+2+1+2 = 6 次封顶
-    assert.equal(run.status, 'failed')
-    assert.equal(run.error.kind, 'budget_exhausted', `应该因为返工把预算烧乾，实际 ${JSON.stringify(run.error)}`)
+    // 返工 = 重跑 P1（命中缓存不花钱）→ 逐件换装 → 场景 → 再评审。
+    // 预算从 T5 起是 `1 + (件数 + 候选张数) × (1 + 返工上限)`，所以 2 次返工能跑完，
+    // 记录仍是 succeeded（不是 failed）——**不通过写在评审结论里，不靠把记录打成失败来表达**。
+    // 老公式（1+件数+1+2）会把这条记录打成 budget_exhausted，那才是 T5 真机上修的 bug。
+    assert.equal(run.status, 'succeeded')
     const p1Runs = detail.history.filter((item) => item.stage === 'P1')
-    assert.ok(p1Runs.length >= 2, '返工应该重跑 P1')
+    assert.equal(p1Runs.length, 3, '原始 1 次 + 返工 2 次（上限 2）')
     assert.equal(p1Runs[1].cacheHit, true, '返工 P1 也应命中缓存（同脸同姿势）')
-    assert.ok(detail.steps.find((step) => step.key === 'P4').review !== null, '评审结果要落库（哪怕是 fail）')
+    const p4 = detail.steps.find((step) => step.key === 'P4')
+    assert.ok(p4.review !== null, '评审结果要落库（哪怕是 fail）')
+    assert.equal(p4.review.verdict, 'fail', '到返工上限仍不像，就必须如实保留 fail')
+    assert.match(p4.review.note, /脸不像/)
+    // 次数：P1 1 次 + 每次换装 2 + 每次候选 1，共 3 轮（原始 + 2 次返工）
+    assert.equal(detail.summary.calls, 1 + 3 * (2 + 1))
   } finally {
     await h.close()
   }

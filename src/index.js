@@ -27,6 +27,7 @@ import { makeTagRoutes } from './routes/tags.js'
 import { openChannels } from './store/channels.js'
 import { openStore } from './store/index.js'
 import { SettingsStore, openSettings, publicReviewConfig } from './store/settings.js'
+import { makeOutfitTools, registerOutfitTools } from './tools/dsh.js'
 
 export { openStore, OutfitStore } from './store/index.js'
 export { openChannels, ChannelStore, CHANNELS_FILE, GENERATIONS_DIR } from './store/channels.js'
@@ -70,12 +71,15 @@ export { ModelSheetCache, modelsheetKey, openModelSheetCache, MODELSHEET_FILE } 
 export { requestReview, judgeReview, parseReviewJson, unavailableReview, REVIEW_THRESHOLDS } from './pipeline/review.js'
 export { GenerationQueue, concurrencyFromEnv } from './providers/queue.js'
 export { ADAPTERS, adapterFor, familyOptions, generateWithAdapter } from './providers/index.js'
+export { createOutfitTools, toHostTool, TOOL_NAMES, DEFAULT_ASPECT, DEFAULT_COUNT, pickChannelAndModel, checkCapability } from './tools/index.js'
+export { makeOutfitTools, registerOutfitTools, HOST_TOOLS_PACKAGE } from './tools/dsh.js'
+export { resolveSlots, buildQuestion, tokenize, slotText, SLOT_TEXT, AUTO_SLOTS, OPTIONAL_SLOTS } from './tools/resolve.js'
 
 /** 插件名（cordis.patch.yml 里的 id 与 package.json 的 name 之外，宿主日志用这个）。 */
 export const name = 'outfit-studio'
 
 /** 本包版本：与 package.json 的 version 一致。 */
-export const VERSION = '0.4.0'
+export const VERSION = '0.5.7'
 
 /** 健康检查路径。 */
 export const HEALTH_PATH = '/api/outfit/health'
@@ -261,15 +265,22 @@ export function createPipelineProvider(deps) {
 }
 
 /**
- * 插件体：注册数据路由，随插件卸载自动摘掉。
+ * 插件体：注册数据路由 + agent 工具，随插件卸载自动摘掉。
+ *
+ * 工具注册（T5）：`@deepseek-ai/dsh-tools` 由宿主提供，仓库不装依赖，所以走动态 import；
+ * 加载不到就只记一条日志——面板与 `/api/outfit/*` 照常能用，不会因为工具没注册而整插件挂掉。
+ * `config.defineTool` 只给测试用（注入假 defineTool，见 `test/plugin.test.js`）。
+ *
  * @param {any} ctx cordis 上下文
+ * @param {{ defineTool?: (definition: any) => any }} [config]
  */
-export function apply(ctx) {
-  const getStore = createStoreProvider()
-  const getChannels = createChannelProvider()
-  const getSettings = createSettingsProvider()
+export function apply(ctx, config = {}) {
+  const dataDir = DEFAULT_DATA_DIR
+  const getStore = createStoreProvider({ dir: dataDir })
+  const getChannels = createChannelProvider({ dir: dataDir })
+  const getSettings = createSettingsProvider({ dir: dataDir })
   const getQueue = createQueueProvider({ getChannels })
-  const getPipeline = createPipelineProvider({ getStore, getChannels, getSettings, getQueue })
+  const getPipeline = createPipelineProvider({ getStore, getChannels, getSettings, getQueue, dataDir })
   const routes = createRoutes({ getStore, getChannels, getQueue, getSettings, getPipeline })
   ctx.effect(
     () => {
@@ -280,6 +291,17 @@ export function apply(ctx) {
     },
     'outfit-studio: data routes',
   )
+
+  const toolDeps = { getStore, getPipeline, getChannels, dataDir }
+  const warn = (message) => ctx?.logger?.warn?.(message)
+  if (typeof config?.defineTool === 'function') {
+    // 测试注入：同步注册，方便断言「六个工具都挂上了」。
+    for (const tool of makeOutfitTools(config.defineTool, toolDeps)) ctx.tools.register(tool)
+    return
+  }
+  void registerOutfitTools(ctx, toolDeps, { warn }).catch((error) => {
+    warn(`穿搭 agent 工具注册失败：${String(error?.message ?? error)}`)
+  })
 }
 
 

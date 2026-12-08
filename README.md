@@ -12,15 +12,83 @@
 - 四段流水线 + 任务中心（T4）：面板「任务中心」页签里新建一条**生成记录（Run）**，按 `P1 模特底图（带缓存）→ P2 逐件换装（外套→上装→下装→鞋→帽→袜→包）→ P3 场景（无环境图则跳过）→ P4 评审` 跑完；列表看状态与「正在第几段」，详情看每段输入输出 / 调用次数 / 耗时 / 错误原文；可**只重跑某一段**（后面各段跟着重算）、整单重跑、取消（取消后不再发新调用）、归档结果进图库（带 provenance）。没配评审模型时 P4 明说「未做质检」，不假装通过。详见 [生成记录与任务中心](docs/RUNS.md)。
 - Agent 工具 + skill（T5）：会话里说一句话（「用蓝色牛仔外套配黑裤，站在雨夜街头」）就出图——`outfit_resolve_slots` 先挑素材（不花钱）并在缺件时**只问 1 个问题**，`outfit_create_run` 建记录开跑，`outfit_get_run` 每 30–60 秒报一段进度，跑完给 2~4 张候选并说清用了哪些素材 / 命中缓存没有 / 哪段重跑过 / 评审分。策略（槽位降级、模板引用、模型与比例、**QA 阈值 0.7 / 0.65 / 0.6**、返工上限 2、只问 1 个问题）全在 [`skills/outfit-designer/SKILL.md`](skills/outfit-designer/SKILL.md)，改风格不用改代码。工具层见 [`src/tools/README.md`](src/tools/README.md)。
 - 领域模型与本地存储（T1）：槽位、素材、标签、配方、生成记录（`Run` / `StageRun` / `Attempt`），`data/index.json` + `data/assets/<id>/`，原子写 + 单写队列。
+- 10 组真实样例集 + 使用手册（T6）：[`docs/SAMPLES.md`](docs/SAMPLES.md) 记录 10 组真跑结果（调用 / 缓存 / 耗时 / QA / 失败原文），结论是**这套流水线能用但要挑素材**（详见「三段流水线真实表现」）；`scripts/outfit-samples.mjs` 一条命令跑完全集（含预算硬上限）；README 补成「装插件 → 配渠道 → 传素材打标 → 建记录 → 排错」五步手册。
 - [架构](docs/ARCHITECTURE.md)：四类素材怎么建模、为什么必须分段出图、第三方 API 怎么适配、agent 与 skill 各自负责什么、「任务（Run）」怎么记录每一次执行。
 - [流水线细节](docs/PIPELINE.md)：每段的提示词模板、缓存键与失效条件、重试与预算、QA 判分、10 组验收样例、排错手册。
 - [任务链](docs/TASKS.md)：7 张任务卡（T1 无依赖），每张都写了「做到什么算完成」。
+
+## 从零开始（30 分钟）
+
+> 第一次用就照这五步走，每步都写了「看到什么算成功」。只想看结论的跳到 [`docs/SAMPLES.md`](docs/SAMPLES.md)。
+
+### 1. 装插件（5 分钟）
+
+```sh
+npm pack                                  # 仓库根目录产出 dsh-outfit-studio-<版本>.tgz
+mkdir -p ~/.dsh/plugin-packages/outfit    # 放稳定目录，别放临时目录（file: 依赖会断）
+mv dsh-outfit-studio-*.tgz ~/.dsh/plugin-packages/outfit/
+cd ~/.dsh/profiles/desktop
+pnpm add file:$HOME/.dsh/plugin-packages/outfit/dsh-outfit-studio-<版本>.tgz
+```
+
+再把 `dsh-outfit-studio` 加进该 profile `package.json` 的 `dsh.profile.bundles`，重启 DSH。
+
+**看到什么算成功**：侧栏「场景」里出现「穿搭图工作室」；`curl http://127.0.0.1:10023/api/outfit/health` 返回 `{"ok":true,"version":"…"}`。
+
+### 2. 配渠道 + 评审模型（5 分钟）
+
+面板「渠道」页签 → 新建一条：名称、endpoint、API Key、模型目录（一行一个模型 id）。
+两件事必须分开配：
+
+| 配什么 | 要什么样的 | 没配会怎样 |
+|---|---|---|
+| 生图渠道 | 支持**图生图 / 多图参考**的模型（一次能塞 2 张参考图）。本机实测 `doubao-seedream-5-0-flash-260915` 可用 | 只有 `refMax=0` 的文生图模型时，建记录会被**直接拒绝**（不花钱），提示换渠道 |
+| 评审模型 | 能看图的 chat 模型（本机 `deepseek-flash`） | 照常出图，但 P4 只报「未做质检」，不给通过结论 |
+
+**看到什么算成功**：「连通性测试」返回 ok；「评审模型」抽屉里显示 `ready`。
+
+### 3. 传素材并打标（10 分钟）
+
+面板「图库」→ 拖入图片 → 按分区归位。**必需的是脸和姿势**，上装/下装至少各一张：
+
+| 分区 | 收哪些槽位 | 少了会怎样 |
+|---|---|---|
+| 上装 / 下装 / 外套 | `product.top` / `product.bottom` / `product.outer` | 一件衣服都没有 → 建不了记录；上装下装可互相顶替 |
+| 帽袜鞋 | `product.hat` / `product.socks` / `product.shoes` / `product.bag` / `product.accessory` | 该轮 P2 直接跳过，不影响出图 |
+| 脸 / 姿势 | `person.face` / `person.pose` | 脸缺 → 拒绝；姿势缺 → 按预设姿势兜底 |
+| 环境 | `scene.env` / `style.ref` | 没有环境图 → P3 标 `skipped`，出的是棚拍底图 |
+
+**打标影响出图**：颜色 / 材质 / 版型写在标签里，P2 的提示词直接用这些词；**没打标时模型只能靠参考图猜**（T6 实测：全是未打标素材，颜色基本能对上、图案/小件经常认不出，见 [`SAMPLES.md`](docs/SAMPLES.md) §3）。
+
+**看到什么算成功**：每个分区里能看到缩略图，选中一张能看到「颜色 / 材质 / 版型」标签。
+
+### 4. 建生成记录（5 分钟）
+
+三条路，选一条：
+
+- **面板**：「任务中心」→ 新建（选素材 + 渠道 + 模型 + 比例 + 张数）→ 开始；详情里能看 P1–P4 每段的输入输出、调用次数、耗时、错误原文。
+- **会话**：直接说「用蓝色牛仔外套配黑裤，站在雨夜街头」，agent 用 `outfit_*` 工具挑素材、建记录、报进度。
+- **命令行**：见下面「命令行跑样例集」。
+
+**看到什么算成功**：列表里那条记录从「排队中」走到「成功」，详情里四段都有产物（无环境图时 P3 显示 `skipped`）。
+
+### 5. 排错：看到什么 → 先查什么 → 怎么绕
+
+| 报错分类（面板原文） | 先查什么 | 怎么绕 |
+|---|---|---|
+| `auth` 密钥不对或没权限（401/403） | 渠道页的 API Key 有没有多余空格、endpoint 是否带了 `/v1`、这把 key 是否开通过该模型 | 换一把 key 重试；**不会自动重试**，重试也没用 |
+| `quota` 额度不够或已用完 | 对应平台的余额 / 配额页 | 充值或换 key；先跑 1 张 1:1 小图确认是不是真没额度 |
+| `unsupported` 能力做不到（参考图太多 / 要 mask） | 渠道的 `refMax`、模型是否支持多图编辑 | 减少参考图（P2 一件一轮）、去掉 mask、或换支持多图的模型；**不会自动重试** |
+| `policy` 内容被上游拒绝 | 提示词里有没有敏感词、参考图是否踩线 | 换措辞 / 换素材重跑；**不会自动重试**，原文会留在详情里 |
+| `timeout` 单次超时 | 网络、参考图体积、模型档位 | 已自动重试 1 次；仍失败就降档（换 flash 系列）或调 `OUTFIT_GEN_TIMEOUT_MS` |
+| `upstream` 上游服务器错（5xx） | 平台状态页 | 已自动重试 1 次；持续失败就换时间或换渠道 |
+
 
 ## 开发 / 运行
 
 ```sh
 pnpm install          # 零运行时依赖；首次需要（pnpm 会自动补）
-pnpm test             # 十五组测试（领域 / 存储 / 种子 / 插件 / 图库 / 图库路由 / 客户端算法 / 渠道领域 / 适配器 / 队列 / 渠道与出图路由 / 流水线 / 模特底图缓存 / 生成记录路由 / 评审模型配置）；串行跑，避开 Windows 下并行文件 IO 抖动
+pnpm test             # 十七组测试（领域 / 存储 / 种子 / 插件 / 图库 / 图库路由 / 客户端算法 / 渠道领域 / 适配器 / 队列 / 渠道与出图路由 / 流水线 / 模特底图缓存 / 生成记录路由 / 评审模型配置 / 样例集脚本）；串行跑，避开 Windows 下并行文件 IO 抖动
 node scripts/seed.mjs            # 灌种子：12 条占位素材 + 2 个假生成记录（一成一败）
 node scripts/seed.mjs --clean    # 清数据：删掉 data/index.json 与 data/assets/
 ```
@@ -109,6 +177,21 @@ agent：打算用 外套「牛仔外套-浅蓝」/ 下装「黑直筒裤」/ 环
 
 策略细节（阈值、降级表、报告格式、失败怎么说）在 [`skills/outfit-designer/SKILL.md`](skills/outfit-designer/SKILL.md)；工具实现与契约在 [`src/tools/README.md`](src/tools/README.md)。
 
+### 命令行跑样例集（T6）
+
+没有浏览器、或者想批量跑同一批素材时用这个脚本（零依赖、只走本机回环接口）：
+
+```sh
+node scripts/outfit-samples.mjs --smoke            # mock 渠道跑一组，零花费，验证装配
+node scripts/outfit-samples.mjs --run --keep 42    # 真跑 10 组（累计生图调用硬上限；越界前自动取消）
+node scripts/outfit-samples.mjs --run --only 3,8   # 只重跑某几组
+node scripts/outfit-samples.mjs --report           # 从原始证据重新渲染 Markdown 记录表
+```
+
+- 素材按**槽位自动挑**（`person.face` / `person.pose` / `product.*` / `scene.env`），缺必需槽位就标 `skipped` 并写明缺什么，不会硬跑。
+- 原始证据落在 `<数据目录>/samples/t6-samples.json`（`OUTFIT_DATA_DIR` 可覆盖），不进仓库；仓库里只放渲染出来的记录表 [`docs/SAMPLES.md`](docs/SAMPLES.md)。
+- 一次真跑的结果与结论（10 组、44 次调用、¥4.4–8.8）见 [`SAMPLES.md`](SAMPLES.md)。
+
 图像缩放不在宿主做（零依赖）：面板用浏览器 canvas 生成 preview / thumb，宿主只按**文件头**判断是不是图、读宽高、原子落盘——非图片 / 0 字节 / 超 24 MB 一律 400 且一个字节都不写。
 
 ### 装进 DSH profile
@@ -191,15 +274,18 @@ pnpm add file:<上一步的 .tgz 绝对路径>
 - T3（渠道配置 + 第三方生图适配层）的 SPEC：[`docs/tasks/d33576d9-564f-4c3e-9e8f-b3a32f9309b3/SPEC.md`](docs/tasks/d33576d9-564f-4c3e-9e8f-b3a32f9309b3/SPEC.md)。
 - T4（四段流水线 + 任务中心）的 SPEC：[`docs/tasks/38a0083a-1249-4b03-9405-b6d1d0d2dad5/SPEC.md`](docs/tasks/38a0083a-1249-4b03-9405-b6d1d0d2dad5/SPEC.md)。
 - T5（Agent 工具 + `outfit-designer` skill）的 SPEC：[`docs/tasks/82fe8c2f-59c6-4eb2-8961-593855a94b9a/SPEC.md`](docs/tasks/82fe8c2f-59c6-4eb2-8961-593855a94b9a/SPEC.md)。
+- T6（10 组样例集 + 成本时延记录 + 使用文档）的 SPEC：[`docs/tasks/059a5bce-f18c-4ca2-a9c2-755fd41ce6e7/SPEC.md`](docs/tasks/059a5bce-f18c-4ca2-a9c2-755fd41ce6e7/SPEC.md)；结果见 [`docs/SAMPLES.md`](docs/SAMPLES.md)。
 
 ## 未验证
 
-- **脸保真**：T5 真机实测里 QA 给过 `face_match 0.80`（通过）与 `0.25 / 0.50`（不通过）两种结果——同一个正脸素材，出图质量在不同批次间波动明显。要么换更清晰的正脸，要么等 T6 的 10 组样例集给结论。
-- **真实调用只跑了 15 次**（火山 `doubao-seedream-5-5-261028` + DeepSeek `deepseek-flash` 当评审）；「返工 2 次仍不像」的完整真机复现被预算 bug 打断，修好后由单测覆盖。
+- **脸保真**：T6 实测 10 组里同一张正脸图拿到 **0.55–0.86**（组 3 掉到 0.55 判 fail，组 5/6 到 0.86 通过）。结论：靠 P1 生成保不住脸，建议固定一张验证过的底图复用或接换脸后处理（[`SAMPLES.md`](SAMPLES.md) §6）。
+- **外套 / 帽子 / 袜子 / 鞋的保真度**：外套与帽子被 QA 判 **0.00**，但人工目检外套其实画出来了（只是和底衫糊在一起）、帽子基本没戴上；袜子与鞋**没有素材，未测**（第 4 组只测了帽子）。
+- **真实 `refMax=1` 渠道**：只用内置 `mock-ref1` 验过降级链路（`unsupported` + 不重试），真渠道未接入。
+- **评审模型可信度**：`deepseek-flash` 确实在读图（能描述画面细节），但品类会串（组 8 只有上装却报 `outer 0.95`）——`garment_fidelity` 分数只能当参考，返工决策别全信它。
 - **面板下拉**与**会话里的六个工具**都要重启 DSH 才看得到；下拉选中后真机点一遍仍待用户确认。
 - seedream 的尺寸下限只实测了 `1024x1024` 与 `1152x1536`；`9:16 / 16:9` 的像素映射没实测过。
 - `docs/ARCHITECTURE.md` §5.5 与 `docs/RUNS.md` §6 里的预算公式仍是旧的 `1 + 件数 + 1 + 2`（T5 已改成 `1 +（件数 + 候选张数）×(1 + 返工上限)`，两份文档待校正）。
-- 三段流水线的真实出图质量（服装颜色图案准不准）、各渠道参考图上限、单套成本与耗时，仍缺系统实测；`docs/CHANNELS.md` §7 的实测能力表待回填。
+- **样例集只有一套素材**（每类 1–2 张，且全部未打标）：结论是「这套素材下的表现」，不代表所有商品图；打标后颜色/图案保真度应会提升，但本卡没做 A/B。
 
 
 

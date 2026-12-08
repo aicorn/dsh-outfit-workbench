@@ -1648,6 +1648,12 @@ window.__ModuleLoader__.load({
       return `${API.assetFile}?id=${encodeURIComponent(assetId)}&which=thumb`
     }
 
+    /** 段产物 / 上一轮产物 → 可看的 URL（只认 `runs/<记录id>/xxx.png`，接口也只服务这里）。 */
+    function stageFileUrl(runId, stagePath) {
+      const file = String(stagePath ?? '').split('/').pop() ?? ''
+      return `${API.runFile}?id=${encodeURIComponent(runId)}&file=${encodeURIComponent(file)}`
+    }
+
     /** 输入里既有素材 id 也有上一段产物路径（`runs/...`），分开渲染。 */
     function isStagePath(value) {
       return typeof value === 'string' && (value.startsWith('runs/') || value.startsWith('modelsheets/'))
@@ -2142,16 +2148,31 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' } },
-          (step.inputAssetIds ?? []).map((item, index) =>
-            isStagePath(item)
-              ? null
-              : h('img', {
-                  key: `in-${index}`,
-                  src: thumbUrl(item),
-                  alt: '输入素材',
-                  style: { width: '42px', height: '56px', objectFit: 'cover', borderRadius: '4px', border: `1px solid ${colors.border}` },
-                }),
-          ),
+          (step.inputAssetIds ?? []).map((item, index) => {
+            if (!isStagePath(item)) {
+              return h('img', {
+                key: `in-${index}`,
+                src: thumbUrl(item),
+                alt: '输入素材',
+                title: '输入素材',
+                style: { width: '42px', height: '56px', objectFit: 'cover', borderRadius: '4px', border: `1px solid ${colors.border}` },
+              })
+            }
+            // 上一轮产物 / 送审的那张图：以前这里直接跳过，导致「送审的图」根本看不见。
+            const path = String(item)
+            if (!path.startsWith('runs/')) {
+              return h('span', { key: `in-${index}`, style: styles.small }, `（${path.split('/')[0]} 产物，旧记录没留副本）`)
+            }
+            const url = stageFileUrl(run.id, path)
+            return h('img', {
+              key: `in-${index}`,
+              src: url,
+              alt: '送进这一步的图',
+              title: '送进这一步的图（点击看原图）',
+              onClick: () => window.open(url, '_blank'),
+              style: { width: '42px', height: '56px', objectFit: 'cover', borderRadius: '4px', border: `1px solid ${colors.border}`, cursor: 'zoom-in' },
+            })
+          }),
           step.outputUrl === null || step.outputUrl === undefined
             ? null
             : h('img', {

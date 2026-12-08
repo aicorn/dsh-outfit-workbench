@@ -178,6 +178,8 @@ test('plugin: 渠道页签的组件能在假 React 里渲染出来（不崩、�
 
     /** 渲染出来的文本节点（用来断言文案真的出现了）。 */
     const texts = []
+    /** 渲染出来的 <img> src（用来断言「送审的图」真的画出来了）。 */
+    const images = []
     /**
      * 递归「渲染」：函数组件直接调用，字符串继续下钻。
      * @param {any} node
@@ -192,6 +194,7 @@ test('plugin: 渠道页签的组件能在假 React 里渲染出来（不崩、�
         texts.push(String(node))
         return
       }
+      if (node.type === 'img' && typeof node.props?.src === 'string') images.push(node.props.src)
       if (typeof node.type === 'function') {
         render(node.type({ ...node.props, children: node.children }))
         return
@@ -480,6 +483,40 @@ test('plugin: 渠道页签的组件能在假 React 里渲染出来（不崩、�
     assert.deepEqual(split.plain, ['这件商品的标签不全', '不是 JSON 的 debug:xx'], '坏掉的 debug 行要退回普通说明，不能吞掉')
     assert.equal(split.debug.length, 1)
     assert.equal(split.debug[0].prompt, debugInfo.prompt)
+
+    // T5：P4「送审的图」要能看见——输入里 `runs/<id>/xxx.png` 这种段产物以前被直接跳过。
+    const { StageRow } = moduleReturn.__internals
+    const p4Step = {
+      key: 'P4',
+      kind: 'P4',
+      slot: null,
+      label: 'P4 评审',
+      status: 'succeeded',
+      attemptNo: 1,
+      inputAssetIds: ['runs/run-1/p3-1-1.png', 'asset-face'],
+      outputPath: null,
+      outputUrl: null,
+      cacheHit: false,
+      calls: 0,
+      durationMs: 0,
+      notes: ['评审模型 deepseek-flash：通过', `debug:${JSON.stringify({ kind: 'review', stage: 'P4', slot: null, prompt: '打分模板', model: 'deepseek-flash', refs: [{ label: 'p3-1-1.png' }] })}`],
+      review: null,
+      error: null,
+    }
+    texts.length = 0
+    images.length = 0
+    render(React.createElement(StageRow, { step: p4Step, run: { id: 'run-1', status: 'succeeded', recipeId: 'r' }, busy: false, active: false, onRerunStage: () => {}, debug: true }))
+    assert.ok(
+      images.some((src) => src.includes('/api/outfit/run-file') && src.includes('p3-1-1') && src.includes('run-1')),
+      `送审的图要画出来，实际 images=${JSON.stringify(images)}`,
+    )
+    assert.ok(texts.some((text) => text.includes('评审提示词')), '开了调试要有提示词折叠块')
+
+    texts.length = 0
+    images.length = 0
+    render(React.createElement(StageRow, { step: p4Step, run: { id: 'run-1', status: 'succeeded', recipeId: 'r' }, busy: false, active: false, onRerunStage: () => {}, debug: false }))
+    assert.ok(!texts.some((text) => text.includes('评审提示词')), '关掉调试就不显示提示词块')
+    assert.ok(!texts.some((text) => text === '打分模板'), '关掉调试连提示词正文也不渲染')
   } finally {
     delete globalThis.window
   }
@@ -521,5 +558,5 @@ test('plugin: apply 注册六个 agent 工具，且每个都带 output.schema + 
     assert.equal(typeof definition.execute, 'function')
     assert.equal(typeof definition.description, 'string')
   }
-  assert.equal(host.VERSION, '0.5.3')
+  assert.equal(host.VERSION, '0.5.4')
 })

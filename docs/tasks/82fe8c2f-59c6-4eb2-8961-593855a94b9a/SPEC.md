@@ -8,6 +8,7 @@
 > 所有改动（含微改）都写完整 SPEC；微改可以短，但下面结构不能少。
 
 - 范围（本任务可写）：`src/tools/index.js`、`src/tools/resolve.js`、`src/tools/dsh.js`、`src/tools/README.md`、`skills/outfit-designer/SKILL.md`、`skills/README.md`、`src/index.js`、`cordis.patch.yml`、`package.json`、`README.md`、`docs/PIPELINE.md`、`test/tools.test.js`、`test/plugin.test.js`、`docs/tasks/82fe8c2f-59c6-4eb2-8961-593855a94b9a/SPEC.md`、`src/providers/seedream.js`、`src/pipeline/index.js`、`src/web/client.js`、`test/pipeline.test.js`、`src/store/atomic.js`
+- 完成：2026-12-08
 
 ## 用户目标
 

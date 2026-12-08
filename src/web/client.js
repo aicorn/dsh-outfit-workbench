@@ -1708,6 +1708,8 @@ window.__ModuleLoader__.load({
       const [creating, setCreating] = useState(false)
       /** null = 没开；'form' = 编辑评审模型。 */
       const [reviewOpen, setReviewOpen] = useState(false)
+      /** 看大图（灯箱）：存图片 URL，null = 不显示。 */
+      const [zoom, setZoom] = useState(null)
       /** 「调试」：开了才显示每段的提示词与请求参数（默认关，不占版面）。 */
       const [debug, setDebug] = useState(() => {
         try {
@@ -1891,6 +1893,7 @@ window.__ModuleLoader__.load({
               busy,
               debug,
               channelOf,
+              onZoom: setZoom,
               onClose: () => setDetail(null),
               onCancel: () => act(detail.run.id, 'cancel'),
               onArchive: () => act(detail.run.id, 'archive'),
@@ -1920,6 +1923,7 @@ window.__ModuleLoader__.load({
               },
             })
           : null,
+        zoom === null ? null : h(ZoomOverlay, { url: zoom, onClose: () => setZoom(null) }),
       )
     }
 
@@ -2002,7 +2006,7 @@ window.__ModuleLoader__.load({
 
     /** 详情抽屉：四段进度 + 每段输入输出 + 调用次数 + 错误原文 + 操作。 */
     function RunDetailDrawer(props) {
-      const { detail, busy, onClose, onCancel, onArchive, onRerunRun, onRerunStage, onRefresh, debug, channelOf } = props
+      const { detail, busy, onClose, onCancel, onArchive, onRerunRun, onRerunStage, onRefresh, debug, channelOf, onZoom } = props
       const run = detail.run
       const recipe = detail.recipe ?? null
       const channel = recipe === null ? null : (typeof channelOf === 'function' ? channelOf(recipe.providerId) : null)
@@ -2063,7 +2067,7 @@ window.__ModuleLoader__.load({
                   h('div', { style: { fontWeight: 600 } }, `失败在 ${run.stage ?? '?'} · ${run.error.kind}`),
                   h('div', { style: { marginTop: '4px', whiteSpace: 'pre-wrap' } }, run.error.message),
                 ),
-            detail.steps.map((step) => h(StageRow, { key: step.key, step, run, busy, active, onRerunStage, debug })),
+            detail.steps.map((step) => h(StageRow, { key: step.key, step, run, busy, active, onRerunStage, debug, onZoom })),
             h(
               'div',
               { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '4px' } },
@@ -2160,9 +2164,47 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * 图放大：面板里自带的灯箱（不用 window.open——宿主 webview 里会被拦，点了没反应）。
+     * 点背景 / 按 Esc 关闭。
+     */
+    function ZoomOverlay(props) {
+      const { url, onClose } = props
+      useEffect(() => {
+        const onKeyDown = (event) => {
+          if (event.key === 'Escape') onClose()
+        }
+        window.addEventListener('keydown', onKeyDown)
+        return () => window.removeEventListener('keydown', onKeyDown)
+      }, [onClose])
+      return h(
+        'div',
+        {
+          style: {
+            position: 'fixed',
+            inset: 0,
+            zIndex: 60,
+            background: 'rgba(0,0,0,0.78)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            cursor: 'zoom-out',
+            padding: '24px',
+          },
+          onClick: onClose,
+          title: '点任意处关闭（Esc）',
+        },
+        h('img', {
+          src: url,
+          alt: '放大预览',
+          style: { maxWidth: '92vw', maxHeight: '92vh', objectFit: 'contain', borderRadius: '6px', boxShadow: '0 8px 32px rgba(0,0,0,0.5)' },
+        }),
+      )
+    }
+
     /** 详情里的一段（P1 / P2 ×N / P3 / P4）。 */
     function StageRow(props) {
-      const { step, run, busy, active, onRerunStage, debug: debugOn } = props
+      const { step, run, busy, active, onRerunStage, debug: debugOn, onZoom } = props
       const rerunnable = !active && step.status !== 'pending'
       const notes = splitNotes(step.notes)
       return h(
@@ -2209,12 +2251,14 @@ window.__ModuleLoader__.load({
             : h('span', { style: { ...styles.small, color: colors.dimmed } }, '输入'),
           (step.inputAssetIds ?? []).map((item, index) => {
             if (!isStagePath(item)) {
+              const src = thumbUrl(item)
               return h('img', {
                 key: `in-${index}`,
-                src: thumbUrl(item),
+                src,
                 alt: '输入素材',
-                title: '输入素材',
-                style: { width: '42px', height: '56px', objectFit: 'cover', borderRadius: '4px', border: `1px solid ${colors.border}` },
+                title: '点开看大图',
+                onClick: () => onZoom?.(src),
+                style: { width: '42px', height: '56px', objectFit: 'cover', borderRadius: '4px', border: `1px solid ${colors.border}`, cursor: 'zoom-in' },
               })
             }
             // 上一轮产物 / 送审的那张图：以前这里直接跳过，导致「送审的图」根本看不见。
@@ -2227,8 +2271,8 @@ window.__ModuleLoader__.load({
               key: `in-${index}`,
               src: url,
               alt: '送进这一步的图',
-              title: '送进这一步的图（点击看原图）',
-              onClick: () => window.open(url, '_blank'),
+              title: '点开看大图',
+              onClick: () => onZoom?.(url),
               style: { width: '42px', height: '56px', objectFit: 'cover', borderRadius: '4px', border: `1px solid ${colors.border}`, cursor: 'zoom-in' },
             })
           }),
@@ -2241,8 +2285,8 @@ window.__ModuleLoader__.load({
                 h('img', {
                   src: step.outputUrl,
                   alt: '这一步产出',
-                  title: '点开看原图',
-                  onClick: () => window.open(step.outputUrl, '_blank'),
+                  title: '点开看大图',
+                  onClick: () => onZoom?.(step.outputUrl),
                   style: {
                     width: debugOn ? '128px' : '48px',
                     height: debugOn ? '170px' : '64px',
@@ -3556,6 +3600,7 @@ window.__ModuleLoader__.load({
         RunDetailDrawer,
         StageRow,
         DebugBlock,
+        ZoomOverlay,
         splitNotes,
         CreateRunDrawer,
         ReviewModelDrawer,

@@ -544,6 +544,43 @@ test('plugin: 渠道页签的组件能在假 React 里渲染出来（不崩、�
     }))
     assert.ok(texts.some((text) => text.includes('渠道 内置 mock')), `详情要显示渠道，实际 ${JSON.stringify(texts.slice(0, 12))}`)
     assert.ok(texts.some((text) => text.includes('假图')), 'mock 记录要标出来')
+
+    // T5：点图要能放大——面板内灯箱，不依赖 window.open（宿主 webview 会拦）
+    const { ZoomOverlay } = moduleReturn.__internals
+    texts.length = 0
+    images.length = 0
+    render(React.createElement(ZoomOverlay, { url: '/api/outfit/run-file?id=run-1&file=p3-1-1.png', onClose: () => {} }))
+    assert.ok(images.some((src) => src.includes('p3-1-1.png')), `灯箱里要有那张图，实际 ${JSON.stringify(images)}`)
+
+    // StageRow 的图点击后要调 onZoom（而不是 window.open）
+    let zoomed = ''
+    texts.length = 0
+    images.length = 0
+    const zoomTree = StageRow({
+      step: { ...p4Step, notes: [], review: null, outputUrl: '/api/outfit/run-file?id=run-1&file=p3-1-1.png', outputPath: 'runs/run-1/p3-1-1.png' },
+      run: { id: 'run-1', status: 'succeeded', recipeId: 'r' },
+      busy: false,
+      active: false,
+      onRerunStage: () => {},
+      debug: false,
+      onZoom: (url) => {
+        zoomed = url
+      },
+    })
+    const findImages = (node, out = []) => {
+      if (node === null || node === undefined || typeof node !== 'object') return out
+      if (Array.isArray(node)) {
+        for (const child of node) findImages(child, out)
+        return out
+      }
+      if (node.type === 'img') out.push(node)
+      for (const child of node.children ?? []) findImages(child, out)
+      return out
+    }
+    const imgNodes = findImages(zoomTree)
+    assert.ok(imgNodes.length >= 1)
+    for (const node of imgNodes) node.props.onClick?.()
+    assert.ok(zoomed.includes('p3-1-1.png'), `点图应该调 onZoom，实际 zoomed=${zoomed}`)
   } finally {
     delete globalThis.window
   }
@@ -585,5 +622,5 @@ test('plugin: apply 注册六个 agent 工具，且每个都带 output.schema + 
     assert.equal(typeof definition.execute, 'function')
     assert.equal(typeof definition.description, 'string')
   }
-  assert.equal(host.VERSION, '0.5.6')
+  assert.equal(host.VERSION, '0.5.7')
 })

@@ -585,5 +585,5 @@ test('plugin: apply 注册六个 agent 工具，且每个都带 output.schema + 
     assert.equal(typeof definition.execute, 'function')
     assert.equal(typeof definition.description, 'string')
   }
-  assert.equal(host.VERSION, '0.5.5')
+  assert.equal(host.VERSION, '0.5.6')
 })

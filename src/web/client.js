@@ -2046,8 +2046,14 @@ window.__ModuleLoader__.load({
               ? null
               : h(
                   'div',
-                  { style: { ...styles.small, color: isMockRun ? colors.error : colors.dimmed } },
-                  `渠道 ${channelLabel} · ${recipe.model}${isMockRun ? '（假图 · 只测流程，不花钱）' : ''} · 比例 ${recipe.aspect} · 候选 ${recipe.count} 张`,
+                  { style: { ...styles.small, color: colors.primary, fontWeight: 600 } },
+                  `渠道 ${channelLabel} · ${recipe.model}`,
+                  h(
+                    'span',
+                    { style: { color: isMockRun ? colors.error : colors.dimmed, fontWeight: isMockRun ? 700 : 400 } },
+                    isMockRun ? '（假图 · 只测流程，不花钱）' : '',
+                  ),
+                  h('span', { style: { color: colors.dimmed, fontWeight: 400 } }, ` · 比例 ${recipe.aspect} · 候选 ${recipe.count} 张`),
                 ),
             run.error === null
               ? null
@@ -2198,6 +2204,9 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' } },
+          (step.inputAssetIds ?? []).length === 0
+            ? null
+            : h('span', { style: { ...styles.small, color: colors.dimmed } }, '输入'),
           (step.inputAssetIds ?? []).map((item, index) => {
             if (!isStagePath(item)) {
               return h('img', {
@@ -2225,21 +2234,25 @@ window.__ModuleLoader__.load({
           }),
           step.outputUrl === null || step.outputUrl === undefined
             ? null
-            : h('img', {
-                src: step.outputUrl,
-                alt: '这一段产出',
-                title: '点开看原图',
-                onClick: () => window.open(step.outputUrl, '_blank'),
-                style: {
-                  width: debugOn ? '128px' : '48px',
-                  height: debugOn ? '170px' : '64px',
-                  objectFit: 'cover',
-                  borderRadius: '4px',
-                  border: `1px solid ${colors.border}`,
-                  marginLeft: 'auto',
-                  cursor: 'zoom-in',
-                },
-              }),
+            : h(
+                'div',
+                { style: { marginLeft: 'auto', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '2px' } },
+                h('span', { style: { ...styles.small, color: colors.dimmed } }, '这一步产出'),
+                h('img', {
+                  src: step.outputUrl,
+                  alt: '这一步产出',
+                  title: '点开看原图',
+                  onClick: () => window.open(step.outputUrl, '_blank'),
+                  style: {
+                    width: debugOn ? '128px' : '48px',
+                    height: debugOn ? '170px' : '64px',
+                    objectFit: 'cover',
+                    borderRadius: '4px',
+                    border: `1px solid ${colors.border}`,
+                    cursor: 'zoom-in',
+                  },
+                }),
+              ),
         ),
         notes.plain.length === 0 ? null : h('div', { style: styles.small }, notes.plain.join('；')),
         debugOn ? notes.debug.map((info, index) => h(DebugBlock, { key: `dbg-${index}`, info })) : null,

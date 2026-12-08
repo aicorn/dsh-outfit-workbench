@@ -122,6 +122,10 @@ prompt: keep the person and the clothes in image 1 exactly the same; replace the
 
 每组记录：调用次数、缓存命中、总耗时、QA 结论、失败原因原文。跑不了的组（例如本机没有 `refMax=1` 的渠道）标 `skipped` 并写明原因，不许悄悄删组。
 
+> **实测结果（2026-12-08，44 次真实调用）已落在 [`SAMPLES.md`](SAMPLES.md)**：10 组每组一行（含生成记录 id）、三段流水线真实表现、成本时延、下一步建议。
+> 一句话版：单件/两件 + 有姿势图时稳（34–143 秒、1–6 次调用）；外套/帽子被 QA 判 0.00 分，自动返工 2 轮后仍 fail（8–9 次调用）；脸分 0.55–0.86 波动；`unsupported` 与 `policy` 两条错误路径如期触发且不重试。
+> 跑批脚本：`node scripts/outfit-samples.mjs --run --keep <上限>`（`--smoke` 零花费自检、`--report` 重渲染记录表）。
+
 ## 7. 排错手册
 
 | 现象 | 先看什么 | 常见原因 |
@@ -135,7 +139,7 @@ prompt: keep the person and the clothes in image 1 exactly the same; replace the
 
 ## 8. 未决问题
 
-1. 是否需要引入换脸 / 换装专用模型做后处理（依赖 T6 实测结论）。
+1. ~~是否需要引入换脸 / 换装专用模型做后处理（依赖 T6 实测结论）~~ → **T6 结论：需要**。同一张正脸图，10 组里脸分 0.55–0.86 波动，靠 P1 生成保不住脸；建议固定一张已验证的底图复用（缓存）或接换脸后处理，详见 [`SAMPLES.md`](SAMPLES.md) §6。
 2. P3 是否可以与 P2 最后一轮合并成一次调用（省一次钱，但会削弱「只改背景」的约束）。
 3. 素材是否需要「授权 / 版权」字段（商用前需要，v1 暂不做）。
 

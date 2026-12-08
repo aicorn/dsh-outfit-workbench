@@ -1534,6 +1534,27 @@ window.__ModuleLoader__.load({
     const IMAGE_FAMILIES = Object.freeze(['seedream', 'nanobanana', 'openai-images', 'mock'])
 
     /**
+     * 新建记录的「渠道模型」排序：能做换装的真实渠道排最前，mock 永远排最后。
+     * 为什么：面板以前默认选中第一项，而 mock 恰好排第一 —— 用户不动它就出假图（真机上踩到过）。
+     * @param {Array<{ key: string, channel: any, model: any }>} options
+     * @returns {Array<{ key: string, channel: any, model: any, mockLabel?: boolean }>}
+     */
+    function sortCreateModelOptions(options) {
+      const rank = (option) => {
+        if (option.channel?.isMock === true) return 3
+        const capability = option.model?.capability ?? {}
+        const canSwap = capability.multiRef === true && (capability.refMax ?? 0) >= 2
+        if (option.channel?.hasKey !== false && canSwap) return 0
+        if (option.channel?.hasKey !== false) return 1
+        return 2
+      }
+      return [...options]
+        .map((option, index) => ({ option, index }))
+        .sort((a, b) => rank(a.option) - rank(b.option) || a.index - b.index)
+        .map((item) => item.option)
+    }
+
+    /**
      * 评审模型的候选（T5 起改成「只能从已配渠道里选」）：
      * 排除 mock 渠道（假图，不能评审）与**生图协议族**的模型，剩下的就是各渠道里能当 chat 用的模型。
      * 注意不能按 capability 过滤——渠道表单会给每个模型都填一份能力（连 chat 模型也带 sizeStyle），
@@ -1788,6 +1809,23 @@ window.__ModuleLoader__.load({
         void loadReview()
       }, [])
 
+      /** 渠道名字表：详情里要显示「这条记录用的是哪个渠道 · 模型」（mock 标红）。 */
+      const [channels, setChannels] = useState(null)
+      useEffect(() => {
+        let alive = true
+        requestJson(API.channels)
+          .then((data) => {
+            if (alive) setChannels(data.channels ?? [])
+          })
+          .catch(() => {
+            // 拿不到就退回显示渠道 id，不影响其它功能。
+          })
+        return () => {
+          alive = false
+        }
+      }, [])
+      const channelOf = (id) => (channels ?? []).find((channel) => channel.id === id) ?? null
+
       return h(
         'div',
         { style: styles.page },
@@ -1852,6 +1890,7 @@ window.__ModuleLoader__.load({
               detail,
               busy,
               debug,
+              channelOf,
               onClose: () => setDetail(null),
               onCancel: () => act(detail.run.id, 'cancel'),
               onArchive: () => act(detail.run.id, 'archive'),
@@ -1963,8 +2002,12 @@ window.__ModuleLoader__.load({
 
     /** 详情抽屉：四段进度 + 每段输入输出 + 调用次数 + 错误原文 + 操作。 */
     function RunDetailDrawer(props) {
-      const { detail, busy, onClose, onCancel, onArchive, onRerunRun, onRerunStage, onRefresh, debug } = props
+      const { detail, busy, onClose, onCancel, onArchive, onRerunRun, onRerunStage, onRefresh, debug, channelOf } = props
       const run = detail.run
+      const recipe = detail.recipe ?? null
+      const channel = recipe === null ? null : (typeof channelOf === 'function' ? channelOf(recipe.providerId) : null)
+      const channelLabel = channel?.name ?? recipe?.providerId ?? ''
+      const isMockRun = channel?.isMock === true
       const [label, tone] = RUN_STATUS_TONE[run.status] ?? [run.status, '']
       const active = run.status === 'running' || run.status === 'queued'
       useEffect(() => {
@@ -1999,6 +2042,13 @@ window.__ModuleLoader__.load({
             'div',
             { style: styles.drawerBody },
             h('div', { style: styles.small }, runLineSummary(run)),
+            recipe === null
+              ? null
+              : h(
+                  'div',
+                  { style: { ...styles.small, color: isMockRun ? colors.error : colors.dimmed } },
+                  `渠道 ${channelLabel} · ${recipe.model}${isMockRun ? '（假图 · 只测流程，不花钱）' : ''} · 比例 ${recipe.aspect} · 候选 ${recipe.count} 张`,
+                ),
             run.error === null
               ? null
               : h(
@@ -2243,7 +2293,7 @@ window.__ModuleLoader__.load({
         return () => window.removeEventListener('keydown', onKeyDown)
       }, [onClose])
 
-      const options = useMemo(() => modelOptions(snapshot), [snapshot])
+      const options = useMemo(() => sortCreateModelOptions(modelOptions(snapshot)), [snapshot])
       const current = options.find((option) => option.key === modelKey) ?? options[0] ?? null
       const isMock = current?.channel?.isMock === true
       const missing = []
@@ -2381,7 +2431,11 @@ window.__ModuleLoader__.load({
               h('label', { style: { ...styles.field, flex: '1 1 220px' } },
                 h('span', { style: styles.fieldLabel }, '渠道模型'),
                 h('select', { style: styles.input, value: current?.key ?? '', onChange: (event) => setModelKey(event.target.value) },
-                  options.map((option) => h('option', { key: option.key, value: option.key }, `${option.channel.name} · ${option.model.id}`)),
+                  options.map((option) => h('option', { key: option.key, value: option.key },
+                    option.channel.isMock === true
+                      ? `${option.channel.name} · ${option.model.id}（假图 · 只测流程）`
+                      : `${option.channel.name} · ${option.model.id}`,
+                  )),
                 ),
               ),
             ),
@@ -3477,6 +3531,7 @@ window.__ModuleLoader__.load({
         capabilityChips,
         modelOptions,
         reviewModelOptions,
+        sortCreateModelOptions,
         IMAGE_FAMILIES,
         StudioPanel,
         GeneratePanel,

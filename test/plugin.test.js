@@ -517,6 +517,33 @@ test('plugin: 渠道页签的组件能在假 React 里渲染出来（不崩、�
     render(React.createElement(StageRow, { step: p4Step, run: { id: 'run-1', status: 'succeeded', recipeId: 'r' }, busy: false, active: false, onRerunStage: () => {}, debug: false }))
     assert.ok(!texts.some((text) => text.includes('评审提示词')), '关掉调试就不显示提示词块')
     assert.ok(!texts.some((text) => text === '打分模板'), '关掉调试连提示词正文也不渲染')
+
+    // T5：新建记录默认不能停在 mock（真机上就是它导致「以为选了真模型，其实出了假图」）
+    const { sortCreateModelOptions } = moduleReturn.__internals
+    const createOptions = sortCreateModelOptions([
+      { key: 'mock::mock-ok', channel: { id: 'mock', name: '内置 mock', isMock: true }, model: { id: 'mock-ok', capability: {} } },
+      { key: 'c::real-swap', channel: { id: 'c', name: '火山', hasKey: true }, model: { id: 'real-swap', capability: { multiRef: true, refMax: 4 } } },
+      { key: 'c::real-no-swap', channel: { id: 'c', name: '智谱', hasKey: true }, model: { id: 'real-no-swap', capability: { multiRef: false, refMax: 0 } } },
+    ])
+    assert.equal(createOptions[0].model.id, 'real-swap', '默认应落在能做换装的真实渠道上')
+    assert.equal(createOptions[createOptions.length - 1].channel.isMock, true, 'mock 排最后')
+
+    // 详情里要能看出「这条记录用的是哪个渠道 · 模型」
+    texts.length = 0
+    render(React.createElement(RunDetailDrawer, {
+      detail: { run: { ...succeededRun, id: 'run-2', status: 'succeeded', recipeId: 'r-2' }, recipe: { providerId: 'channel-mock', model: 'mock-ok', aspect: '3:4', count: 2 }, summary: { calls: 1, cacheHits: 0, durationMs: 1000, outputs: 1 }, steps: [], history: [] },
+      busy: false,
+      debug: false,
+      channelOf: () => ({ id: 'channel-mock', name: '内置 mock', isMock: true }),
+      onClose: () => {},
+      onCancel: () => {},
+      onArchive: () => {},
+      onRerunRun: () => {},
+      onRerunStage: () => {},
+      onRefresh: () => {},
+    }))
+    assert.ok(texts.some((text) => text.includes('渠道 内置 mock')), `详情要显示渠道，实际 ${JSON.stringify(texts.slice(0, 12))}`)
+    assert.ok(texts.some((text) => text.includes('假图')), 'mock 记录要标出来')
   } finally {
     delete globalThis.window
   }
@@ -558,5 +585,5 @@ test('plugin: apply 注册六个 agent 工具，且每个都带 output.schema + 
     assert.equal(typeof definition.execute, 'function')
     assert.equal(typeof definition.description, 'string')
   }
-  assert.equal(host.VERSION, '0.5.4')
+  assert.equal(host.VERSION, '0.5.5')
 })

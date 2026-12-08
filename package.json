@@ -1,6 +1,6 @@
 {
   "name": "dsh-outfit-studio",
-  "version": "0.5.4",
+  "version": "0.5.5",
   "private": true,
   "description": "穿搭图工作室（DSH 插件）：素材图库 + 标签管理 + 渠道与生图适配层 + 四段流水线与任务中心",
   "type": "module",

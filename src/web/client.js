@@ -1681,6 +1681,23 @@ window.__ModuleLoader__.load({
       const [creating, setCreating] = useState(false)
       /** null = 没开；'form' = 编辑评审模型。 */
       const [reviewOpen, setReviewOpen] = useState(false)
+      /** 「调试」：开了才显示每段的提示词与请求参数（默认关，不占版面）。 */
+      const [debug, setDebug] = useState(() => {
+        try {
+          return window.localStorage.getItem(DEBUG_KEY) === '1'
+        } catch {
+          return false
+        }
+      })
+      const toggleDebug = () => {
+        const next = !debug
+        setDebug(next)
+        try {
+          window.localStorage.setItem(DEBUG_KEY, next ? '1' : '0')
+        } catch {
+          // 隐私模式 / 无 localStorage：只用本次会话的内存状态。
+        }
+      }
       const [error, setError] = useState('')
       const [notice, setNotice] = useState('')
       const [busy, setBusy] = useState(false)
@@ -1789,6 +1806,16 @@ window.__ModuleLoader__.load({
             },
             reviewReady ? `评审模型：${review?.model ?? '已配置'}` : '评审模型：未配置',
           ),
+          h(
+            'button',
+            {
+              type: 'button',
+              style: debug ? { ...styles.buttonSmall, borderColor: colors.accent ?? colors.border, fontWeight: 650 } : styles.buttonSmall,
+              onClick: toggleDebug,
+              title: '显示每段的提示词与请求参数（模型 / 尺寸 / 张数 / 参考图）',
+            },
+            debug ? '调试：开' : '调试：关',
+          ),
           h('span', { style: { ...styles.small, marginLeft: 'auto' } }, reviewReady ? 'P4 会真打分' : 'P4 会标「未做质检」，不假装通过'),
         ),
         error === '' ? null : h('div', { style: styles.banner('error') }, error),
@@ -1818,6 +1845,7 @@ window.__ModuleLoader__.load({
           : h(RunDetailDrawer, {
               detail,
               busy,
+              debug,
               onClose: () => setDetail(null),
               onCancel: () => act(detail.run.id, 'cancel'),
               onArchive: () => act(detail.run.id, 'archive'),
@@ -1929,7 +1957,7 @@ window.__ModuleLoader__.load({
 
     /** 详情抽屉：四段进度 + 每段输入输出 + 调用次数 + 错误原文 + 操作。 */
     function RunDetailDrawer(props) {
-      const { detail, busy, onClose, onCancel, onArchive, onRerunRun, onRerunStage, onRefresh } = props
+      const { detail, busy, onClose, onCancel, onArchive, onRerunRun, onRerunStage, onRefresh, debug } = props
       const run = detail.run
       const [label, tone] = RUN_STATUS_TONE[run.status] ?? [run.status, '']
       const active = run.status === 'running' || run.status === 'queued'
@@ -1973,7 +2001,7 @@ window.__ModuleLoader__.load({
                   h('div', { style: { fontWeight: 600 } }, `失败在 ${run.stage ?? '?'} · ${run.error.kind}`),
                   h('div', { style: { marginTop: '4px', whiteSpace: 'pre-wrap' } }, run.error.message),
                 ),
-            detail.steps.map((step) => h(StageRow, { key: step.key, step, run, busy, active, onRerunStage })),
+            detail.steps.map((step) => h(StageRow, { key: step.key, step, run, busy, active, onRerunStage, debug })),
             h(
               'div',
               { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '4px' } },
@@ -1992,10 +2020,89 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** 「调试」开关的记忆键（面板关掉再打开还记着）。 */
+    const DEBUG_KEY = 'outfit.tasks.debug'
+
+    /**
+     * 段的 notes 拆两拨：普通说明（一直显示）与调试信息（`debug:` 前缀，开了调试才显示）。
+     * @param {any[]|null|undefined} notes
+     * @returns {{ plain: string[], debug: any[] }}
+     */
+    function splitNotes(notes) {
+      /** @type {string[]} */
+      const plain = []
+      /** @type {any[]} */
+      const debug = []
+      for (const note of notes ?? []) {
+        if (typeof note !== 'string') continue
+        if (note.startsWith('debug:')) {
+          try {
+            debug.push(JSON.parse(note.slice('debug:'.length)))
+          } catch {
+            plain.push(note)
+          }
+          continue
+        }
+        plain.push(note)
+      }
+      return { plain, debug }
+    }
+
+    /**
+     * 一段的「调试」块：这一段到底发了什么提示词、什么参数。
+     * 默认收起（`<details>`），开了调试才出现在详情里，不占用版面。
+     */
+    function DebugBlock(props) {
+      const { info } = props
+      const refs = Array.isArray(info?.refs) ? info.refs : []
+      const params = [
+        info?.model ? `模型 ${info.model}` : '',
+        info?.size ? `尺寸 ${info.size}` : '',
+        info?.count !== null && info?.count !== undefined ? (info.kind === 'review' ? `送审 ${info.count} 张` : `要 ${info.count} 张`) : '',
+        info?.cacheHit === true ? '命中缓存（没调用）' : '',
+        info?.note ? String(info.note) : '',
+        `参考图 ${refs.length} 张${refs.length > 0 ? `：${refs.map((ref) => ref.label).join(' / ')}` : ''}`,
+      ].filter((item) => item !== '')
+      return h(
+        'details',
+        {
+          style: {
+            ...styles.small,
+            background: colors.layer2,
+            border: `1px solid ${colors.border}`,
+            borderRadius: '4px',
+            padding: '6px 8px',
+          },
+        },
+        h(
+          'summary',
+          { style: { cursor: 'pointer', fontWeight: 600 } },
+          `${info?.kind === 'review' ? '评审提示词' : '提示词'} ▾ ${info?.stage ?? ''}${info?.slot ? ` · ${SLOT_SHORT[info.slot] ?? info.slot}` : ''}`,
+        ),
+        h('div', { style: { marginTop: '4px' } }, params.join(' · ')),
+        h(
+          'pre',
+          {
+            style: {
+              whiteSpace: 'pre-wrap',
+              wordBreak: 'break-word',
+              margin: '6px 0 0',
+              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+              fontSize: '11px',
+              lineHeight: '1.45',
+              userSelect: 'text',
+            },
+          },
+          String(info?.prompt ?? ''),
+        ),
+      )
+    }
+
     /** 详情里的一段（P1 / P2 ×N / P3 / P4）。 */
     function StageRow(props) {
-      const { step, run, busy, active, onRerunStage } = props
+      const { step, run, busy, active, onRerunStage, debug: debugOn } = props
       const rerunnable = !active && step.status !== 'pending'
+      const notes = splitNotes(step.notes)
       return h(
         'div',
         {
@@ -2050,10 +2157,21 @@ window.__ModuleLoader__.load({
             : h('img', {
                 src: step.outputUrl,
                 alt: '这一段产出',
-                style: { width: '48px', height: '64px', objectFit: 'cover', borderRadius: '4px', border: `1px solid ${colors.border}`, marginLeft: 'auto' },
+                title: '点开看原图',
+                onClick: () => window.open(step.outputUrl, '_blank'),
+                style: {
+                  width: debugOn ? '128px' : '48px',
+                  height: debugOn ? '170px' : '64px',
+                  objectFit: 'cover',
+                  borderRadius: '4px',
+                  border: `1px solid ${colors.border}`,
+                  marginLeft: 'auto',
+                  cursor: 'zoom-in',
+                },
               }),
         ),
-        step.notes.length === 0 ? null : h('div', { style: styles.small }, step.notes.join('；')),
+        notes.plain.length === 0 ? null : h('div', { style: styles.small }, notes.plain.join('；')),
+        debugOn ? notes.debug.map((info, index) => h(DebugBlock, { key: `dbg-${index}`, info })) : null,
         step.error === null
           ? null
           : h('div', { style: { ...styles.small, color: colors.error, whiteSpace: 'pre-wrap' } }, `${step.error.kind}：${step.error.message}`),
@@ -3347,6 +3465,9 @@ window.__ModuleLoader__.load({
         TasksPanel,
         RunRow,
         RunDetailDrawer,
+        StageRow,
+        DebugBlock,
+        splitNotes,
         CreateRunDrawer,
         ReviewModelDrawer,
         runLineSummary,

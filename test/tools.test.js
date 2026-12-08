@@ -580,6 +580,56 @@ test('原子写：不可重试的错误直接抛（别把逻辑错误当占用�
   assert.equal(calls, 1, 'EXDEV 不该重试')
 })
 
+test('调试信息：每段调用都把提示词与参数写进 notes（面板开关才显示）', async () => {
+  const env = await harness()
+  try {
+    await env.addAsset('person.face', {})
+    await env.addAsset('person.pose', {})
+    await env.addAsset('product.top', {})
+    await env.addAsset('product.bottom', {})
+    const created = await env.tools.outfit_create_run.run({ need: '上衣配裤子', count: 1 })
+    assert.equal(created.ok, true, created.text)
+    const detail = await waitDone(env.pipeline, created.runId)
+
+    const debugLines = detail.history.flatMap((stageRun) =>
+      (stageRun.notes ?? []).filter((note) => typeof note === 'string' && note.startsWith('debug:')),
+    )
+    assert.ok(debugLines.length >= 3, `P1 + P2×2 至少各一条调试信息，实际 ${debugLines.length}`)
+    const parsed = debugLines.map((line) => JSON.parse(line.slice('debug:'.length)))
+    const p2 = parsed.find((item) => item.stage === 'P2')
+    assert.ok(p2 !== undefined)
+    assert.ok(p2.prompt.length > 20, '提示词要能看到')
+    assert.equal(p2.model, 'mock-ok')
+    assert.equal(p2.size, '3:4')
+    assert.ok(Array.isArray(p2.refs) && p2.refs.length >= 2, '参考图要能数清（上一轮产物 + 商品图）')
+  } finally {
+    await env.close()
+  }
+})
+
+test('P1 命中缓存时也留一份可预览的产物（详情里那张图不再裂）', async () => {
+  const env = await harness()
+  try {
+    await env.addAsset('person.face', {})
+    await env.addAsset('person.pose', {})
+    await env.addAsset('product.top', {})
+    await env.addAsset('product.bottom', {})
+    const first = await env.tools.outfit_create_run.run({ need: '上衣配裤子', count: 1 })
+    await waitDone(env.pipeline, first.runId)
+    // 第二单同脸同姿势 → P1 命中缓存的路径
+    const second = await env.tools.outfit_create_run.run({ need: '上衣配裤子', count: 1 })
+    const detail = await waitDone(env.pipeline, second.runId)
+    const p1 = detail.steps.find((step) => step.key === 'P1')
+    assert.equal(p1.cacheHit, true, '这一单的 P1 应该命中缓存')
+    assert.match(String(p1.outputPath), /^runs\//, '缓存命中的产物也要落在 runs/<记录id>/ 里，面板才看得到')
+    const { readFile } = await import('node:fs/promises')
+    const bytes = await readFile(env.pipeline.filePathOf(second.runId, p1.outputPath.replace(/^runs\/[^/]+\//, '')))
+    assert.ok(bytes.length > 0)
+  } finally {
+    await env.close()
+  }
+})
+
 test('seedream 尺寸：比例映射成像素，别把竖构图变方图', async () => {
   const { resolveSeedreamSize, SIZE_ASPECTS } = await import('../src/providers/seedream.js')
   assert.equal(resolveSeedreamSize('3:4'), SIZE_ASPECTS['3:4'])

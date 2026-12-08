@@ -472,6 +472,14 @@ test('plugin: 渠道页签的组件能在假 React 里渲染出来（不崩、�
     assert.deepEqual(reviewOptions.map((option) => option.model.id), ['deepseek-flash'], '生图模型与 mock 不能当评审模型')
     assert.equal(reviewOptions[0].key, 'https://api.deepseek.com::deepseek-flash', '选中后要能带出端点')
     assert.ok(IMAGE_FAMILIES.includes('seedream'))
+
+    // T5：调试模式——notes 里的 `debug:` 行要能被拆出来（默认不显示，开了才渲染）
+    const { splitNotes } = moduleReturn.__internals
+    const debugInfo = { stage: 'P2', slot: 'product.top', prompt: 'The person in image 1 …', model: 'seedream', size: '3:4', count: 1, refs: [{ label: 'p1-1.png' }] }
+    const split = splitNotes(['这件商品的标签不全', `debug:${JSON.stringify(debugInfo)}`, '不是 JSON 的 debug:xx'])
+    assert.deepEqual(split.plain, ['这件商品的标签不全', '不是 JSON 的 debug:xx'], '坏掉的 debug 行要退回普通说明，不能吞掉')
+    assert.equal(split.debug.length, 1)
+    assert.equal(split.debug[0].prompt, debugInfo.prompt)
   } finally {
     delete globalThis.window
   }
@@ -513,5 +521,5 @@ test('plugin: apply 注册六个 agent 工具，且每个都带 output.schema + 
     assert.equal(typeof definition.execute, 'function')
     assert.equal(typeof definition.description, 'string')
   }
-  assert.equal(host.VERSION, '0.5.2')
+  assert.equal(host.VERSION, '0.5.3')
 })

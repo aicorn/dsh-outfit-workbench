@@ -648,13 +648,32 @@ export class RunPipeline {
       if (cachedBytes !== null) {
         ctx.cacheHits += 1
         await this.#startStage(stageRun)
+        // 命中缓存时产物原本只存在 modelsheets/ 下，面板的看图接口只认 runs/<记录id>/，
+        // 详情里那张「这一段产出」就会裂掉（T5 真机截图）。这里顺手在记录目录留一份可预览的。
+        const relPath = `${RUNS_DIR}/${ctx.runId}/p1-${stageRun.attemptNo}.${extensionOfMime(sniffImageMime(cachedBytes) ?? 'image/png')}`
+        await this.#writeRunFile(relPath, cachedBytes)
         await this.store.patchStageRun(stageRun.id, {
           cacheHit: true,
-          notes: [`模特底图命中缓存（同脸同姿势，缓存键 ${key}）——这次没调用，也没花钱`],
+          notes: [
+            ...this.#notesOf(stageRun),
+            `模特底图命中缓存（同脸同姿势，缓存键 ${key}）——这次没调用，也没花钱`,
+            this.#debugNote(stageRun, {
+              kind: 'image',
+              prompt: renderTemplate(ctx.prompts.P1.body, { aspect: ctx.recipe.aspect }),
+              model: ctx.model.id,
+              size: ctx.recipe.aspect,
+              count: 1,
+              refs: [
+                { source: 'asset', label: '正脸 ' + (this.store.getAsset(faceId)?.fileName ?? faceId) },
+                { source: 'asset', label: '姿势 ' + (this.store.getAsset(poseId)?.fileName ?? poseId) },
+              ],
+              cacheHit: true,
+            }),
+          ],
           durationMs: 0,
         })
-        await this.store.transitionStageRun(stageRun.id, 'succeeded', { at: this.now(), outputPath: hit.file })
-        return hit.file
+        await this.store.transitionStageRun(stageRun.id, 'succeeded', { at: this.now(), outputPath: relPath })
+        return relPath
       }
     }
 
@@ -709,7 +728,10 @@ export class RunPipeline {
     await this.#writeRunFile(relPath, call.bytes)
     const notes = []
     if (description.partial) notes.push('这件商品的标签不全：颜色 / 材质只能靠图判断（description=partial）')
-    if (notes.length > 0) await this.store.patchStageRun(stageRun.id, { notes })
+    if (notes.length > 0) {
+      // 追加而不是覆盖：`#callImage` 已经把这段的调试信息（提示词 / 参数）写进 notes 了。
+      await this.store.patchStageRun(stageRun.id, { notes: [...this.#notesOf(stageRun), ...notes] })
+    }
     await this.store.transitionStageRun(stageRun.id, 'succeeded', { at: this.now(), outputPath: relPath })
     return relPath
   }
@@ -754,7 +776,7 @@ export class RunPipeline {
     if (outputs.length < wanted) {
       await this.store.patchStageRun(stageRun.id, {
         notes: [
-          ...(stageRun.notes ?? []),
+          ...this.#notesOf(stageRun),
           `上游只回了 ${outputs.length} 张（要 ${wanted} 张）；已按能拿到的入账，没有继续硬刷`,
         ],
       })
@@ -810,7 +832,19 @@ export class RunPipeline {
         const judged = judgeReview(result.scores, { garments: this.#garmentCategories(ctx) })
         await this.store.patchStageRun(stageRun.id, {
           review: judged,
-          notes: [`评审模型 ${reviewConfig.model}：${judged.note}`],
+          notes: [
+            ...this.#notesOf(stageRun),
+            `评审模型 ${reviewConfig.model}：${judged.note}`,
+            // 评审这一段的「提示词」= P4 模板（含要求返回的 JSON 结构）+ 送进去的图片张数。
+            this.#debugNote(stageRun, {
+              kind: 'review',
+              prompt: ctx.prompts.P4.body,
+              model: reviewConfig.model,
+              count: images.length,
+              refs: images.map((image) => ({ source: 'stage', label: image.label ?? '成品图' })),
+              note: `评审端点 ${reviewConfig.endpoint}`,
+            }),
+          ],
           durationMs: Date.now() - startedAt,
         })
         await this.store.transitionStageRun(stageRun.id, 'succeeded', { at: this.now() })
@@ -849,6 +883,11 @@ export class RunPipeline {
       throw new OutfitError('budget_exhausted', `调用次数到上限（${ctx.maxCalls} 次）就停，避免无底洞烧额度`, {
         hint: '先看已经产出的段；确认要更多次调用就整单重跑（预算重新算）。',
       })
+    }
+    // 与 cancel() 抢同一瞬间：上面那次检查之后用户可能刚点了取消。
+    // 这里再确认一次，保证「取消返回之后不再发起新调用」（否则会多花一次钱还可能让记录变样）。
+    if (this.cancels.has(ctx.runId) || this.store.getRun(ctx.runId).status === 'canceled') {
+      throw new CanceledError()
     }
     ctx.calls += 1
     const startedAt = this.now()
@@ -904,7 +943,19 @@ export class RunPipeline {
     const notes = Array.isArray(settled.notes) ? settled.notes : []
     await this.store.patchStageRun(stageRun.id, {
       attempts: [...this.#attemptsOf(stageRun), attempt],
-      notes: notes.filter((note) => typeof note === 'string' && !note.startsWith('mock 出图')),
+      notes: [
+        ...this.#notesOf(stageRun),
+        ...notes.filter((note) => typeof note === 'string' && !note.startsWith('mock 出图')),
+        // 调试信息（面板打开「调试」才显示）：这一段到底发了什么提示词、几张参考图、什么尺寸。
+        this.#debugNote(stageRun, {
+          kind: 'image',
+          prompt: input.prompt,
+          model: ctx.model.id,
+          size: ctx.recipe.aspect,
+          count: input.count ?? 1,
+          refs: input.refs,
+        }),
+      ],
       durationMs: Math.max(0, Date.now() - Date.parse(startedAt)),
     })
     // 状态由调用方在写完产物后推（它才知道 outputPath）。
@@ -1028,6 +1079,41 @@ export class RunPipeline {
       // 读不到就用手里这份，至少别把这次尝试丢掉。
     }
     return [...(stageRun.attempts ?? [])]
+  }
+
+  /** 段上的 notes（同样从库里读，避免同一段多次调用时互相覆盖）。 */
+  #notesOf(stageRun) {
+    try {
+      const fresh = this.store.getStageRun(stageRun.id)
+      if (fresh !== null && fresh !== undefined) return [...(fresh.notes ?? [])]
+    } catch {
+      // 读不到就退回内存里的那份。
+    }
+    return [...(stageRun.notes ?? [])]
+  }
+
+  /**
+   * 「调试」用的那一行：面板打开「调试」才展示，普通状态不占版面。
+   * 固定前缀 `debug:` + JSON，前端负责解析；人直接读也不难。
+   *
+   * @param {any} stageRun
+   * @param {{ kind: string, prompt: string, model: string, size?: string|null, count?: number|null, refs?: any[], cacheHit?: boolean, note?: string }} info
+   * @returns {string}
+   */
+  #debugNote(stageRun, info) {
+    return `debug:${JSON.stringify({
+      stage: stageRun?.stage ?? '',
+      slot: stageRun?.slot ?? null,
+      attempt: stageRun?.attemptNo ?? 1,
+      kind: info.kind,
+      model: info.model,
+      size: info.size ?? null,
+      count: info.count ?? null,
+      cacheHit: info.cacheHit === true,
+      note: info.note ?? '',
+      refs: (info.refs ?? []).map((ref) => ({ source: ref.source ?? 'asset', label: ref.label ?? String(ref.path ?? '') })),
+      prompt: info.prompt,
+    })}`
   }
 
   /**

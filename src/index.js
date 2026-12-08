@@ -79,7 +79,7 @@ export { resolveSlots, buildQuestion, tokenize, slotText, SLOT_TEXT, AUTO_SLOTS,
 export const name = 'outfit-studio'
 
 /** 本包版本：与 package.json 的 version 一致。 */
-export const VERSION = '0.5.2'
+export const VERSION = '0.5.3'
 
 /** 健康检查路径。 */
 export const HEALTH_PATH = '/api/outfit/health'

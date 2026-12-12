@@ -153,7 +153,8 @@ test('生成记录接口：新建 → 列表 → 详情 → 产物图', async ()
       const content = JSON.parse(options.body).messages[0].content
       assert.equal(content.filter(part => part.type === 'image_url').length, 3)
       assert.match(content[0].text, /本轮商品/)
-      return Response.json({ choices: [{ message: { content: '{"score":4,"note":"款式一致"}' } }] })
+      // Agent 评图必须同时给「分 + 缺陷类型 + 首次出现阶段 + 依据 + 返工建议」，缺一项就拒收。
+      return Response.json({ choices: [{ message: { content: JSON.stringify({ score: 4, note: '款式一致', defectType: 'none', defectStage: 'unknown', evidence: '上装与商品图一致', reworkSuggestion: '不需要返工', confidence: 'certain' }) } }] })
     }
     const ratings = await Promise.all([rate('rate-stage', { score: 2, note: '袖口失真' }), rate('review-stage')])
     for (const response of ratings) assert.equal(response.statusCode, 200, response.text)

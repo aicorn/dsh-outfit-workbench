@@ -20,6 +20,7 @@ import { RunPipeline, createPipeline } from './pipeline/index.js'
 import { GenerationQueue } from './providers/queue.js'
 import { makeAssetRoutes } from './routes/assets.js'
 import { makeChannelRoutes } from './routes/channels.js'
+import { makeEvaluateRoutes, EVALUATE_PATH, BLIND_FILE_PATH } from './routes/evaluate.js'
 import { makeGenerateRoutes } from './routes/generate.js'
 import { makeRunRoutes } from './routes/runs.js'
 import { makeSettingsRoutes } from './routes/settings.js'
@@ -54,7 +55,14 @@ export {
   publicRunDetail,
   summarizeRun,
 } from './routes/runs.js'
-export { makeSettingsRoutes, REVIEW_MODEL_PATH, REVIEW_MODEL_TEST_PATH } from './routes/settings.js'
+export { makeSettingsRoutes, REVIEW_MODEL_PATH, REVIEW_MODEL_TEST_PATH, EVALUATE_CONFIG_PATH } from './routes/settings.js'
+export {
+  makeEvaluateRoutes,
+  EVALUATE_PATH,
+  BLIND_FILE_PATH,
+  EVALUATE_ACTIONS,
+  publicExperiment,
+} from './routes/evaluate.js'
 export {
   RunPipeline,
   createPipeline,
@@ -174,6 +182,7 @@ export function createRoutes(deps) {
     ...makeChannelRoutes(deps),
     ...makeGenerateRoutes(deps),
     ...makeRunRoutes(deps),
+    ...makeEvaluateRoutes(deps),
     ...makeSettingsRoutes(deps),
   ]
 }

@@ -6,7 +6,7 @@
 >
 > 所有改动（含微改）都写完整 SPEC；微改可以短，但下面结构不能少。
 
-- 范围（本任务可写）：`docs/tasks/78b01289-dbcc-49dd-aed2-175a7a67795e/SPEC.md`、`src/domain/rubric.js`（新增）、`src/domain/flow.js`（新增）、`src/domain/run.js`、`src/store/store.js`、`src/store/settings.js`、`src/pipeline/index.js`、`src/pipeline/evaluate.js`（新增）、`src/providers/queue.js`、`src/routes/runs.js`、`src/routes/evaluate.js`（新增）、`src/routes/settings.js`、`src/index.js`、`src/web/client.js`、`src/tools/index.js`、`src/tools/dsh.js`、`src/tools/README.md`、`skills/outfit-designer/SKILL.md`、`test/evaluate.test.js`（新增）、`test/flow.test.js`（新增）、`test/fixtures/outer-vanishes.mjs`（新增）、`test/runs-routes.test.js`、`test/tools.test.js`、`test/plugin.test.js`、`scripts/demo-evaluate.mjs`（新增）、`docs/EVALUATION.md`（新增）、`docs/PIPELINE.md`、`package.json`
+- 范围（本任务可写）：`docs/tasks/78b01289-dbcc-49dd-aed2-175a7a67795e/SPEC.md`、`src/domain/rubric.js`、`src/domain/flow.js`、`src/domain/run.js`、`src/store/store.js`、`src/store/settings.js`、`src/pipeline/index.js`、`src/pipeline/evaluate.js`、`src/providers/queue.js`、`src/routes/runs.js`、`src/routes/evaluate.js`、`src/routes/settings.js`、`src/index.js`、`src/web/client.js`、`src/tools/index.js`、`src/tools/dsh.js`、`src/tools/README.md`、`skills/outfit-designer/SKILL.md`、`test/evaluate.test.js`、`test/flow.test.js`、`test/fixtures/outer-vanishes.mjs`、`test/runs-routes.test.js`、`test/tools.test.js`、`test/plugin.test.js`、`scripts/demo-evaluate.mjs`、`docs/EVALUATION.md`、`docs/PIPELINE.md`、`package.json`、`test/pipeline.test.js`
 
 ## 用户目标
 
@@ -331,5 +331,7 @@ P2 · 上装 · 第 1 次                    [产物图]  [上一轮穿搭]  [�
 - 未验证 / 已知限制：⏳
 
 ## 范围变更记录
+
+- 2026-12-12 用户原话「允许加 test/pipeline.test.js」→ 加 `test/pipeline.test.js`（`vibe_amend_scope`）
 
 - 无

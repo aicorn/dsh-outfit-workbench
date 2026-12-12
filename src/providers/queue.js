@@ -16,6 +16,108 @@ import { timeoutFromEnv } from './http-client.js'
 /** 默认并发。 */
 export const DEFAULT_CONCURRENCY = 2
 
+/** 预算池的两种用途（生图与评审分开记账，互不挤占）。 */
+export const BUDGET_KINDS = Object.freeze(['image', 'review'])
+
+/**
+ * 一个预算池：**发出前预扣**，成功 / 失败都算一次真实请求。
+ *
+ * 为什么必须先扣后发：只看「请求回来再累加」时，并发 2 条会各自看到「还没用完」，
+ * 于是同时发出第 6、第 7 个请求；自动重试也会在额度边上偷偷多花一次。
+ * 这里 `reserve()` 是同步的原子操作（Node 单线程，同步段内不会被插队），
+ * 额度用完直接拒，**请求根本不会发出去**。
+ */
+export class BudgetPool {
+  /**
+   * @param {{ limit?: number|null }} [options] `null` = 不限
+   */
+  constructor(options = {}) {
+    this.limit = Number.isInteger(options.limit) && /** @type {number} */ (options.limit) >= 0 ? Number(options.limit) : null
+    /** 已预扣（= 已发出或正准备发出）的请求数 */
+    this.reserved = 0
+    /** 有结果的请求数（成功 + 失败都算真实花费） */
+    this.settled = 0
+    this.succeeded = 0
+    this.failed = 0
+    this.rejected = 0
+  }
+
+  /**
+   * 预扣一次请求额度。
+   * @returns {boolean} 还有额度就 true 并占住；用完返回 false（调用方不许再发）
+   */
+  reserve() {
+    if (this.limit !== null && this.reserved >= this.limit) {
+      this.rejected += 1
+      return false
+    }
+    this.reserved += 1
+    return true
+  }
+
+  /**
+   * 记账（请求已经有了结果）。
+   * @param {boolean} ok
+   */
+  settle(ok) {
+    this.settled += 1
+    if (ok) this.succeeded += 1
+    else this.failed += 1
+  }
+
+  /** 面板 / 周报要看的数字。 */
+  snapshot() {
+    return {
+      limit: this.limit,
+      reserved: this.reserved,
+      settled: this.settled,
+      succeeded: this.succeeded,
+      failed: this.failed,
+      rejected: this.rejected,
+      remaining: this.limit === null ? null : Math.max(0, this.limit - this.reserved),
+    }
+  }
+}
+
+/**
+ * 一次出图 / 一次实验的预算：生图池 + 评审池。
+ */
+export class RequestBudget {
+  /**
+   * @param {{ image?: number|null, review?: number|null }} [options]
+   */
+  constructor(options = {}) {
+    /** @type {Record<string, BudgetPool>} */
+    this.pools = {
+      image: new BudgetPool({ limit: options.image ?? null }),
+      review: new BudgetPool({ limit: options.review ?? null }),
+    }
+  }
+
+  /**
+   * @param {'image'|'review'} kind
+   * @returns {boolean}
+   */
+  reserve(kind) {
+    const pool = this.pools[kind]
+    if (pool === undefined) throw new Error(`未知预算池：${kind}（只接受 ${BUDGET_KINDS.join(' / ')}）`)
+    return pool.reserve()
+  }
+
+  /**
+   * @param {'image'|'review'} kind
+   * @param {boolean} ok
+   */
+  settle(kind, ok) {
+    this.pools[kind]?.settle(ok)
+  }
+
+  /** 两个池的数字一起给（面板与实验报告用）。 */
+  snapshot() {
+    return { image: this.pools.image.snapshot(), review: this.pools.review.snapshot() }
+  }
+}
+
 /**
  * 从环境变量取并发，夹在 1–2（架构 §7.4：并发 1–2）。
  * @returns {number}
@@ -181,6 +283,23 @@ export class GenerationQueue {
 
     for (let attemptNo = 1; attemptNo <= maxAttempts; attemptNo += 1) {
       const attemptStartedAt = Date.now()
+      // 预算：**发出前**预扣（重试也算一次真实请求），额度不够就不发。
+      const budget = input.budget
+      if (budget !== undefined && budget.reserve('image') !== true) {
+        const finished = await this.store.updateJob(jobId, {
+          status: 'failed',
+          attempts,
+          error: {
+            kind: 'budget_exhausted',
+            message: '生图请求预算用完：第 ' + attemptNo + ' 次请求在发出前被拦下（没有真的发出去，也没花钱）',
+          },
+          finishedAt: this.now(),
+          updatedAt: this.now(),
+          durationMs: Date.now() - runStartedAt,
+        })
+        this.#settle(jobId, finished)
+        return
+      }
       try {
         const result = await generateWithAdapter(
           {
@@ -216,6 +335,7 @@ export class GenerationQueue {
           startedAt: new Date(attemptStartedAt).toISOString(),
           durationMs: Date.now() - attemptStartedAt,
         })
+        budget?.settle('image', true)
         const finished = await this.store.updateJob(jobId, {
           status: 'succeeded',
           files,
@@ -245,6 +365,7 @@ export class GenerationQueue {
           durationMs: Date.now() - attemptStartedAt,
         })
         const willRetry = generationError.retryable && attemptNo < maxAttempts
+        budget?.settle('image', false)
         if (willRetry) {
           await this.store.updateJob(jobId, {
             attempts,

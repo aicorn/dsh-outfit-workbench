@@ -13,6 +13,7 @@ import { createWorld, PROMPTS_DIR } from './fixtures/outer-vanishes.mjs'
 import { BudgetPool, GenerationQueue, RequestBudget } from '../src/providers/queue.js'
 import { flowFingerprint, flowSnapshotOf, SAMPLE_RULES } from '../src/domain/flow.js'
 import { openChannels } from '../src/store/channels.js'
+import { mockChannel } from '../src/domain/channel.js'
 import { openStore } from '../src/store/index.js'
 
 test('版本与批次分离：换素材只多一个批次，流程版本不变', async () => {
@@ -194,4 +195,26 @@ test('预算预扣：自动重试也算一次真实请求', async () => {
 
 test('样本门槛常量只有一份（周报与实验共用）', () => {
   assert.deepEqual({ ...SAMPLE_RULES }, { minSetsPerVersion: 8, minPairs: 8, explorePairs: 3 })
+})
+
+test('预算预扣：并发两条抢同一份额度时不会超发', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'outfit-budget-concurrent-'))
+  try {
+    const store = await openStore({ dir })
+    const channels = await openChannels({ dir })
+    const queue = new GenerationQueue({ store: channels, concurrency: 2 })
+    const channel = mockChannel()
+    const model = channel.models[0]
+    const budget = new RequestBudget({ image: 1, review: 0 })
+    const first = await queue.submit({ channel, model, prompt: 'a', count: 1, budget })
+    const second = await queue.submit({ channel, model, prompt: 'b', count: 1, budget })
+    const [jobA, jobB] = await Promise.all([queue.whenSettled(first.id), queue.whenSettled(second.id)])
+    const statuses = [jobA.status, jobB.status].sort()
+    assert.deepEqual(statuses, ['failed', 'succeeded'], '一个成功、一个在发出前被拦')
+    assert.equal(budget.snapshot().image.reserved, 1, '只发出去 1 次请求')
+    const failed = [jobA, jobB].find((job) => job.status === 'failed')
+    assert.equal(failed.error.kind, 'budget_exhausted')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })

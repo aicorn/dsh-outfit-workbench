@@ -305,7 +305,7 @@ export function makeEvaluateRoutes(deps) {
  * @param {{ store: any, pipeline: any, settings: any, body: any }} input
  * @returns {Promise<any>}
  */
-async function createExperiment({ store, pipeline, body }) {
+export async function createExperiment({ store, pipeline, body }) {
   const batchId = bodyText(body, 'batchId', { required: true, max: 120 })
   const versionA = bodyText(body, 'versionA', { required: true, max: 120 })
   const versionB = bodyText(body, 'versionB', { required: true, max: 120 })

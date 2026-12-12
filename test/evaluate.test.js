@@ -349,3 +349,67 @@ test('周报：未揭晓候选不进一致率分母，跳过段不进均分', as
     await world.close()
   }
 })
+
+test('诊断质量：前后都正常说「无缺陷」，证据矛盾说「无法确定」', async () => {
+  for (const [scenario, expectStage, expectConfidence] of [['all-good', 'unknown', 'uncertain'], ['contradictory', 'unknown', 'uncertain']]) {
+    const world = await createWorld({ scenario })
+    try {
+      const { run, detail } = await world.runOnce({ withEnv: true })
+      await world.pipeline.diagnose(run.id)
+      const p1 = detail.history.find((stage) => stage.stage === 'P1')
+      const p2s = detail.history.filter((stage) => stage.stage === 'P2')
+      const p3 = detail.history.find((stage) => stage.stage === 'P3')
+      await rateAndDecide(world, run.id, p1, { score: 4, verdict: 'usable' })
+      for (const stage of p2s) await rateAndDecide(world, run.id, stage, { score: 4, verdict: 'usable' })
+      await rateAndDecide(world, run.id, p3, { score: 4, verdict: 'usable' })
+      const safe = redactForBlind(world.pipeline.detail(run.id))
+      assert.deepEqual(safe.pendingDiagnosisStages, [], scenario + '：全部裁决完应揭晓')
+      assert.equal(safe.diagnosis.defectStage, expectStage, scenario + '：不该硬给定位')
+      assert.equal(safe.diagnosis.confidence, expectConfidence)
+    } finally {
+      await world.close()
+    }
+  }
+})
+
+test('裁决之后不再是「待裁决」', async () => {
+  const world = await createWorld()
+  try {
+    const { run, detail } = await world.runOnce({ withEnv: true })
+    assert.equal(detail.needsDecision, true)
+    const p4 = detail.steps.find((step) => step.key === 'P4')
+    assert.equal(p4.review.verdict, 'fail')
+    const p1 = detail.history.find((stage) => stage.stage === 'P1')
+    await rateAndDecide(world, run.id, p1, { score: 4, verdict: 'usable' })
+    // P4 判 fail 的裁决记在 P4 段上
+    const p4Stage = world.pipeline.detail(run.id).history.find((stage) => stage.stage === 'P4')
+    await world.pipeline.verdict(run.id, p4Stage.id, {
+      artifactId: world.pipeline.artifactsOf(p4Stage)[0]?.artifactId ?? 'stage#1',
+      verdict: 'rework',
+      finding: { defectType: 'garment_gone', defectStage: 'P2', evidence: '外套没了', reworkSuggestion: '从 P2 上装返工' },
+      note: '人工裁决',
+    })
+    assert.equal(world.pipeline.detail(run.id).needsDecision, false, '裁决后就该收口')
+  } finally {
+    await world.close()
+  }
+})
+
+test('老记录（无 flowVersionId / 无评分字段）照样能打开、能补评', async () => {
+  const world = await createWorld({ scenario: 'all-good' })
+  try {
+    const { run, detail } = await world.runOnce()
+    // 模拟历史数据：把版本/批次字段抹掉（等价于本任务之前建的记录）
+    await world.store.patchRun(run.id, {})
+    const legacy = world.pipeline.detail(run.id)
+    assert.ok(legacy.history.length > 0)
+    assert.equal(Array.isArray(legacy.history[0].ratings), true)
+    const safe = redactForBlind(legacy)
+    assert.ok(safe.steps.length > 0, '脱敏不会把老记录弄坏')
+    const p1 = legacy.history.find((stage) => stage.stage === 'P1')
+    const rating = await world.pipeline.rateStage(run.id, p1.id, { source: 'human', score: 4 })
+    assert.equal(rating.firstHuman, true)
+  } finally {
+    await world.close()
+  }
+})

@@ -19,11 +19,20 @@ import { ERROR_KINDS, GenerationError, describeFailure } from '../domain/generat
 import { extensionOfMime, sniffImageMime } from '../domain/image.js'
 import { ASPECTS } from '../domain/recipe.js'
 import { patchRunRecord, transitionRun } from '../domain/run.js'
+import { DEFECT_TYPES, DEFECT_TYPE_IDS, FINDING_STAGES, STAGE_RUBRIC, SCORE_SCALE, artifactIdOf, assertScore, normalizeFinding } from '../domain/rubric.js'
+import {
+  batchAssetOf,
+  batchFingerprint,
+  ensureFlowVersion,
+  flowSnapshotOf,
+  sha256Hex,
+} from '../domain/flow.js'
 import { GARMENT_SLOTS, PRODUCT_SLOTS } from '../domain/slots.js'
 import { writeBinaryAtomic } from '../store/atomic.js'
+import { RequestBudget } from '../providers/queue.js'
 import { loadPromptSet, promptVersionOf, renderTemplate, stagePromptVersion } from './prompts.js'
 import { modelsheetKey, openModelSheetCache } from './modelsheet.js'
-import { judgeReview, requestReview, unavailableReview } from './review.js'
+import { judgeReview, requestReview, unavailableReview, REVIEW_THRESHOLDS } from './review.js'
 
 /** P2 的换装顺序（架构 §4.2；写死在代码里 = 业务约定，不是可调项）。 */
 export const GARMENT_ORDER = Object.freeze([
@@ -124,6 +133,8 @@ export class RunPipeline {
     this.cancels = new Set()
     /** mock 专用：注入失败 / 时延（只活在内存里，重启即失效）。 */
     this.mockOptions = new Map()
+    /** 每条记录的评审请求预算池（生图预算另在每次执行里建）。 */
+    this.reviewPools = new Map()
   }
 
   // ─── 模板与缓存 ─────────────────────────────────────────────────────────
@@ -145,6 +156,43 @@ export class RunPipeline {
     return this.cache
   }
 
+  /**
+   * 某条记录绑定的流程快照（老记录没有 → null）。
+   * @param {any} run
+   * @returns {any|null}
+   */
+  #flowSnapshotOf(run) {
+    if (typeof run?.flowVersionId !== 'string' || run.flowVersionId === '') return null
+    try {
+      return this.store.getFlowVersion(run.flowVersionId)?.snapshot ?? null
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * 这条记录该用的提示词：**优先取流程快照里的正文**。
+   *
+   * 为什么不能直接读 `prompts/*.md`：快照的意义就是「半年后原样重跑」——
+   * 有人改了模板文件，历史版本重跑必须还用当时那份正文，否则「可比性」是假的。
+   *
+   * @param {any} run
+   * @returns {Promise<Record<string, { model: string, version: string, body: string }>>}
+   */
+  async #promptsForRun(run) {
+    const snapshot = this.#flowSnapshotOf(run)
+    if (snapshot !== null && snapshot.prompts !== undefined) {
+      /** @type {Record<string, any>} */
+      const out = {}
+      for (const stage of ['P1', 'P2', 'P3', 'P4']) {
+        const item = snapshot.prompts[stage] ?? {}
+        out[stage] = { model: stage, version: String(item.version ?? '?'), body: String(item.body ?? '') }
+      }
+      return out
+    }
+    return this.prompts()
+  }
+
   // ─── 建记录 ─────────────────────────────────────────────────────────────
 
   /**
@@ -163,11 +211,19 @@ export class RunPipeline {
    */
   async createRun(input) {
     await this.store.refresh?.()
-    const slots = input?.slots
-    assertOutfit(slots !== null && typeof slots === 'object' && !Array.isArray(slots), 'invalid-run', 'slots 必须给「槽位 → 素材 id」的对象', { field: 'slots' })
+    const forcedFlow = typeof input?.flowVersionId === 'string' && input.flowVersionId !== ''
+      ? this.store.getFlowVersion(input.flowVersionId)
+      : null
+    const inputSlots = input?.slots
+    assertOutfit(inputSlots !== null && typeof inputSlots === 'object' && !Array.isArray(inputSlots), 'invalid-run', 'slots 必须给「槽位 → 素材 id」的对象', { field: 'slots' })
+    const slots = inputSlots
 
-    const channel = this.channels.getChannel(input?.channelId)
-    const model = findModel(channel, input?.modelId)
+    const channel = forcedFlow === null
+      ? this.channels.getChannel(input?.channelId)
+      : this.channels.getChannel(forcedFlow.snapshot.model.channelId)
+    const model = forcedFlow === null
+      ? findModel(channel, input?.modelId)
+      : findModel(channel, forcedFlow.snapshot.model.id)
     if (channel.isMock !== true && channel.enabled === false) {
       throw new OutfitError('channel-disabled', `渠道「${channel.name}」已被停用`, { channelId: channel.id })
     }
@@ -194,24 +250,41 @@ export class RunPipeline {
     }
     assertOutfit(missing.length === 0, 'invalid-run', `还不能开始：缺 ${missing.join('、')}`, { missing })
 
-    const aspect = input?.aspect ?? '3:4'
+    const aspect = forcedFlow === null ? (input?.aspect ?? '3:4') : forcedFlow.snapshot.params.aspect
     assertOutfit(ASPECTS.includes(aspect), 'invalid-run', `aspect 只接受 ${ASPECTS.join(' / ')}，收到 ${aspect}`, { field: 'aspect', value: aspect })
-    const count = input?.count ?? 1
+    const count = forcedFlow === null ? (input?.count ?? 1) : forcedFlow.snapshot.params.count
     assertOutfit(Number.isInteger(count) && count >= 1 && count <= MAX_CANDIDATES, 'invalid-run', `候选张数必须是 1–${MAX_CANDIDATES} 的整数，收到 ${input?.count}`, { field: 'count' })
 
-    const prompts = await this.prompts()
+    const hasForcedBatch = typeof input?.batchId === 'string' && input.batchId !== ''
+    // 原样重跑（旧版本 + 旧批次）不需要读当前 prompts/：连模板文件被改坏也不影响历史重跑。
+    const prompts = forcedFlow === null || !hasForcedBatch ? await this.prompts() : {}
     const recipe = await this.store.addRecipe({
       id: this.newId('recipe'),
       slots: resolvedSlots,
-      styleHint: typeof input?.styleHint === 'string' ? input.styleHint : '',
+      styleHint: forcedFlow === null ? (typeof input?.styleHint === 'string' ? input.styleHint : '') : forcedFlow.snapshot.params.styleHint,
       aspect,
       count,
       stages: ['P1', 'P2', 'P3', 'P4'],
       providerId: channel.id,
       model: model.id,
-      promptVersion: promptVersionOf(prompts),
+      promptVersion: forcedFlow === null
+        ? promptVersionOf(prompts)
+        : ['P1', 'P2', 'P3', 'P4'].map((stage) => forcedFlow.snapshot.prompts?.[stage]?.version ?? '?').join('+'),
       createdAt: this.now(),
     })
+
+    // 流程版本 + 素材批次：指定了旧版本就沿用它（并核对素材没被换过 / 归档）。
+    let flowVersion
+    let batch
+    if (forcedFlow === null) {
+      ({ flowVersion, batch } = await this.#snapshotOf({ channel, model, prompts, recipe, resolvedSlots }))
+    } else {
+      flowVersion = forcedFlow
+      batch = typeof input?.batchId === 'string' && input.batchId !== ''
+        ? this.store.getBatch(input.batchId)
+        : (await this.#snapshotOf({ channel, model, prompts, recipe, resolvedSlots })).batch
+      await this.#verifyBatchAssets(batch)
+    }
 
     const run = await this.store.addRun({
       id: this.newId('run'),
@@ -221,18 +294,119 @@ export class RunPipeline {
       stage: 'P1',
       createdAt: this.now(),
       costNote: '还没开始',
+      flowVersionId: flowVersion.id,
+      batchId: batch.id,
+      assets: batch.assets,
     })
-    return { run, recipe, steps: this.stepsFor(recipe) }
+    return { run, recipe, steps: this.stepsFor(recipe), flowVersion, batch }
+  }
+
+  /**
+   * 旧版本重跑前核对素材：归档了或内容变了就拒绝（不静默换图）。
+   * @param {any} batch
+   * @returns {Promise<void>}
+   */
+  async #verifyBatchAssets(batch) {
+    for (const entry of batch?.assets ?? []) {
+      const asset = this.store.getAsset(entry.assetId)
+      if (asset.archived === true) {
+        throw new OutfitError('asset-archived', `这个流程版本需要「${entry.fileName || entry.assetId}」，但它已归档；先恢复素材再重跑`, { assetId: entry.assetId, slot: entry.slot })
+      }
+      const fileName = asset.files?.original
+      const bytes = typeof fileName === 'string' && fileName !== ''
+        ? await readFile(join(this.store.assetDir(entry.assetId), fileName)).catch(() => null)
+        : null
+      if (bytes === null) {
+        throw new OutfitError('asset-missing', `这个流程版本需要「${entry.fileName || entry.assetId}」，但原图读不到`, { assetId: entry.assetId, slot: entry.slot })
+      }
+      const actual = sha256Hex(bytes)
+      if (actual !== entry.sha256) {
+        throw new OutfitError(
+          'asset-mismatch',
+          `「${entry.fileName || entry.assetId}」内容变了（期望 sha256 ${entry.sha256.slice(0, 12)}…，实际 ${actual.slice(0, 12)}…）；为了可比性不换图重跑`,
+          { assetId: entry.assetId, slot: entry.slot, expected: entry.sha256, actual },
+        )
+      }
+    }
+  }
+
+  /**
+   * 建单时把流程与素材各拍一次快照（本任务 F5 / F7）：
+   * - 流程快照 = 模型 / 参数 / 四段提示词正文 / 换装顺序 / 评审规则 / 返工策略（**不含素材**）；
+   * - 素材批次 = 每槽 assetId + 文件名 + 内容 sha256 + 标签 + 属性（**不含流程**）。
+   *
+   * 这样「换 100 件商品」只会多出批次，不会多出流程版本——否则「流程变好没有」永远算不清。
+   *
+   * @param {{ channel: any, model: any, prompts: Record<string, any>, recipe: any, resolvedSlots: Record<string, string> }} input
+   * @returns {Promise<{ flowVersion: any, batch: any }>}
+   */
+  async #snapshotOf(input) {
+    const reviewConfig = this.settings.getReview()
+    const evaluate = typeof this.settings.getEvaluate === 'function'
+      ? this.settings.getEvaluate()
+      : { reworkMode: 'manual', reviewBudgetPerRun: 20 }
+    const snapshot = flowSnapshotOf({
+      channelId: input.channel.id,
+      model: input.model,
+      params: { aspect: input.recipe.aspect, count: input.recipe.count, styleHint: input.recipe.styleHint },
+      prompts: input.prompts,
+      // 顺序是**流程**的属性，与这一单选了哪几件无关；否则多加一件商品就会「变成新流程」，
+      // 「同一流程跨 100 件商品」就统计不出来了（本任务 F5 的硬约束）。
+      garmentOrder: [...GARMENT_ORDER],
+      review: { model: reviewConfig.model, template: input.prompts?.P4?.body ?? '', thresholds: { ...REVIEW_THRESHOLDS } },
+      rework: { mode: evaluate.reworkMode, limit: REWORK_LIMIT, bypassCacheOnReject: true },
+    })
+    const flowVersion = await ensureFlowVersion(this.store, snapshot, { at: this.now(), source: 'auto' })
+
+    const assets = []
+    for (const [slot, assetId] of Object.entries(input.resolvedSlots)) {
+      const asset = this.store.getAsset(assetId)
+      const fileName = asset.files?.original
+      const bytes = typeof fileName === 'string' && fileName !== ''
+        ? await readFile(join(this.store.assetDir(assetId), fileName)).catch(() => null)
+        : null
+      assets.push(batchAssetOf({
+        slot,
+        assetId,
+        fileName: asset.fileName ?? fileName ?? assetId,
+        // 读不到原图时退化成元信息指纹：不阻断建单，但同一张图仍得到同一个批次指纹。
+        sha256: bytes === null ? sha256Hex(`${assetId}:${asset.createdAt ?? ''}`) : sha256Hex(bytes),
+        tags: asset.tags ?? [],
+        attrs: { slot: asset.slot, width: asset.width ?? null, height: asset.height ?? null },
+      }))
+    }
+    const fingerprint = batchFingerprint(assets)
+    const existing = this.store.findBatchByFingerprint?.(fingerprint) ?? null
+    const batch = existing !== null
+      ? existing
+      : await this.store.addBatch({ id: `batch-${fingerprint.slice(0, 10)}`, fingerprint, assets, createdAt: this.now() })
+    return { flowVersion, batch }
+  }
+
+  /**
+   * 把所有还停在 running 的段收口成失败（取消 / 收尾）。
+   * @param {string} runId
+   * @param {string} message
+   * @returns {Promise<void>}
+   */
+  async #closeRunningStages(runId, message) {
+    for (const stageRun of this.store.listStageRuns(runId)) {
+      if (stageRun.status !== 'running') continue
+      await this.store
+        .transitionStageRun(stageRun.id, 'failed', { at: this.now(), error: { kind: 'canceled', message } })
+        .catch(() => {})
+    }
   }
 
   /**
    * 一次记录要走的步骤（含 P2 每件一轮）。取消 / 重跑顺序都靠它，只有一份。
    * @param {any} recipe
+   * @param {string[]} [order] 换装顺序（默认取全局 GARMENT_ORDER；旧流程版本按自己快照的顺序）
    * @returns {Array<{ key: string, kind: string, slot: string|null, label: string }>}
    */
-  stepsFor(recipe) {
+  stepsFor(recipe, order = GARMENT_ORDER) {
     const steps = [{ key: 'P1', kind: 'P1', slot: null, label: `P1 ${STAGE_LABELS.P1}` }]
-    for (const slot of GARMENT_ORDER) {
+    for (const slot of order) {
       if (recipe.slots[slot] === undefined) continue
       const ordinal = steps.filter((step) => step.kind === 'P2').length + 1
       steps.push({ key: `P2:${slot}`, kind: 'P2', slot, label: `P2 第 ${ordinal} 件 · ${SLOT_LABELS[slot] ?? slot}` })
@@ -285,9 +459,10 @@ export class RunPipeline {
    * 只重跑某一段：这一段及其后面各段全部重算，前面的复用（架构 §5.3）。
    * @param {string} runId
    * @param {{ stage: string, slot?: string }} target
+   * @param {{ bypassCache?: boolean }} [options] `bypassCache` 只给「P1 被判重做」用
    * @returns {Promise<any>}
    */
-  async rerunStage(runId, target) {
+  async rerunStage(runId, target, options = {}) {
     await this.store.refresh?.()
     const run = this.store.getRun(runId)
     if (run.status === 'running') throw new OutfitError('run-busy', '这条记录正在跑，等它结束或先取消', { runId })
@@ -308,7 +483,7 @@ export class RunPipeline {
 
     this.cancels.delete(runId)
     if (run.status !== 'running') await this.store.transitionRun(runId, 'running', { stage: step.kind, at: this.now() })
-    const promise = this.#executeSafely(runId, { fromStepKey: step.key })
+    const promise = this.#executeSafely(runId, { fromStepKey: step.key, bypassCache: options.bypassCache === true })
     this.active.set(runId, promise)
     void promise
     return { step, runId }
@@ -419,6 +594,334 @@ export class RunPipeline {
   }
 
   /**
+   * 一段的全部候选产物（P3 一次可能出 count 张）。
+   * 评价必须按候选独立归属，否则「一张好一张坏」会被平均成一个假分。
+   * @param {any} stage
+   * @returns {Array<{ artifactId: string, index: number, path: string }>}
+   */
+  artifactsOf(stage) {
+    const list = Array.isArray(stage?.outputs) && stage.outputs.length > 0
+      ? stage.outputs.map((item) => String(item))
+      : stage?.outputPath === null || stage?.outputPath === undefined
+        ? []
+        : [String(stage.outputPath)]
+    return list.map((path, index) => ({ artifactId: artifactIdOf(stage.id, index + 1), index: index + 1, path }))
+  }
+
+  /**
+   * 评审请求预算池（每条记录一个；执行期间与事后补评共用同一个池）。
+   * @param {string} runId
+   * @returns {any}
+   */
+  #reviewPool(runId) {
+    const evaluate = typeof this.settings.getEvaluate === 'function'
+      ? this.settings.getEvaluate()
+      : { reviewBudgetPerRun: 20 }
+    let pool = this.reviewPools.get(runId)
+    if (pool === undefined) {
+      pool = new BudgetPool({ limit: evaluate.reviewBudgetPerRun })
+      this.reviewPools.set(runId, pool)
+    }
+    return pool
+  }
+
+  /**
+   * 预扣一次评审请求；用完就拒（人工评分不受影响）。
+   * @param {string} runId
+   */
+  #reserveReview(runId) {
+    const pool = this.#reviewPool(runId)
+    assertOutfit(
+      pool.reserve(),
+      'review_budget_exhausted',
+      `评审请求预算用完（上限 ${pool.limit ?? '不限'} 次）；人工评分照常可以提交`,
+      { runId, limit: pool.limit },
+    )
+  }
+
+  /**
+   * 请 Agent 给某个候选打分 + 缺陷定位（四要素缺一不可）。
+   * @param {string} runId
+   * @param {any} stage
+   * @param {{ artifactId: string, path: string }} target
+   * @returns {Promise<{ score: number, note: string, model: string, finding: any }>}
+   */
+  async #agentRate(runId, stage, target) {
+    const config = this.settings.getReview()
+    assertOutfit(
+      Boolean(config.enabled && config.endpoint && config.model && config.key),
+      'invalid-stage',
+      '请先配置并启用视觉评审模型（任务中心 → 评审模型）',
+    )
+    const rubric = STAGE_RUBRIC[stage.stage]
+    assertOutfit(rubric !== undefined, 'invalid-stage', `这一阶段不支持逐段评分：${stage.stage}`)
+    const inputs = stage.inputAssetIds.map((id) => (String(id).startsWith(RUNS_DIR + '/') ? { path: String(id) } : String(id)))
+    const refs = await this.#refsOf([{ path: target.path }, ...inputs])
+    const body = [
+      `第一张是本阶段产物；后面依次是参照图：${rubric.refLabels.join('、')}。`,
+      stage.stage === 'P2' ? `本段换的是：${SLOT_LABELS[stage.slot] ?? stage.slot}（只评这一件，同时看已有衣物与人物有没有被改）。` : '',
+      `本阶段只看：${rubric.focus}。判据：${rubric.criteria}`,
+      `按 1–5 打分：${SCORE_SCALE.map((item) => `${item.score}=${item.label}（${item.meaning}）`).join('；')}。`,
+      '另外给出缺陷定位（四要素缺一不可，判不准把 confidence 写 uncertain，但四个字段仍要填）：',
+      `- defectType：${DEFECT_TYPE_IDS.join(' / ')}`,
+      `- defectStage：${FINDING_STAGES.join(' / ')}`,
+      '- evidence：你在图上看到的依据，最多 200 字',
+      '- reworkSuggestion：建议从哪一段返工、怎么改',
+      '- confidence：certain 或 uncertain',
+      '只返回 JSON：{"score":整数,"note":"最多500字","defectType":"...","defectStage":"...","evidence":"...","reworkSuggestion":"...","confidence":"certain"}',
+    ].join('\n')
+    this.#reserveReview(runId)
+    let result
+    try {
+      result = await requestReview({ config, template: { body }, images: refs.map((ref) => ({ bytes: ref.bytes, mime: ref.mime })) }, { fetchImpl: this.fetchImpl, timeoutMs: config.timeoutMs })
+      this.#reviewPool(runId).settle(true)
+    } catch (error) {
+      this.#reviewPool(runId).settle(false)
+      throw error
+    }
+    const score = assertScore(result.scores?.score)
+    const note = typeof result.scores?.note === 'string' ? result.scores.note.trim() : ''
+    assertOutfit(note.length > 0, 'invalid-stage', '模型没有返回评分依据（note）')
+    const finding = normalizeFinding(result.scores, { requireAll: true })
+    return { score, note, model: config.model, finding }
+  }
+
+  /**
+   * 给某一段的某个候选打分（人工或 Agent）。
+   *
+   * - 人工：可以指明是哪个候选；不传就走第一个。
+   * - Agent：一次请求同时产出分数与缺陷定位；**返回值由出口层脱敏**，路由不要直接吐出去。
+   *
+   * @param {string} runId
+   * @param {string} stageId
+   * @param {{ source: 'human'|'agent', score?: any, note?: string, artifactId?: string, finding?: any }} [input]
+   * @returns {Promise<any>}
+   */
+  async rateStage(runId, stageId, input = {}) {
+    await this.store.refresh?.()
+    const stage = this.store.getStageRun(stageId)
+    assertOutfit(stage.runId === runId, 'not-found', '找不到本次生成中的阶段记录')
+    assertOutfit(stage.status === 'succeeded' && Boolean(stage.outputPath), 'invalid-stage', '该阶段没有可评分的产物')
+    assertOutfit(input.source === 'human' || input.source === 'agent', 'invalid-rating', '评分来源只接受 human / agent')
+
+    const artifacts = this.artifactsOf(stage)
+    const target = typeof input.artifactId === 'string' && input.artifactId !== ''
+      ? artifacts.find((item) => item.artifactId === input.artifactId)
+      : artifacts[0]
+    assertOutfit(
+      target !== undefined,
+      'invalid-artifact',
+      `这一段没有产物 ${JSON.stringify(input.artifactId)}（可选：${artifacts.map((item) => item.artifactId).join(' / ')}）`,
+      { artifacts: artifacts.map((item) => item.artifactId) },
+    )
+
+    if (input.source === 'agent') {
+      const rated = await this.#agentRate(runId, stage, target)
+      return this.store.appendStageRating(runId, stageId, {
+        source: 'agent',
+        score: rated.score,
+        note: rated.note,
+        model: rated.model,
+        artifactId: target.artifactId,
+        attemptNo: stage.attemptNo,
+        finding: rated.finding,
+        at: this.now(),
+      })
+    }
+
+    return this.store.appendStageRating(runId, stageId, {
+      source: 'human',
+      score: input.score,
+      note: input.note ?? '',
+      model: null,
+      artifactId: target.artifactId,
+      attemptNo: stage.attemptNo,
+      finding: input.finding ?? null,
+      at: this.now(),
+    })
+  }
+
+  /**
+   * 人工裁决（可用 / 需返工 + 缺陷定位）。
+   * @param {string} runId
+   * @param {string} stageId
+   * @param {{ artifactId: string, verdict: 'usable'|'rework', finding?: any, note?: string }} input
+   * @returns {Promise<any>}
+   */
+  async verdict(runId, stageId, input = {}) {
+    await this.store.refresh?.()
+    const stage = this.store.getStageRun(stageId)
+    assertOutfit(stage.runId === runId, 'not-found', '找不到本次生成中的阶段记录')
+    return this.store.appendStageDecision(runId, stageId, { ...input, at: this.now() })
+  }
+
+  /**
+   * 从「缺陷首次出现的阶段」定向返工：前面复用、当前及后续重算、历史全留。
+   * P1 被判重做时强制绕过缓存，不复用被否决的底图。
+   *
+   * @param {string} runId
+   * @param {{ stage?: string, slot?: string }} target
+   * @returns {Promise<any>}
+   */
+  async reworkFrom(runId, target = {}) {
+    await this.store.refresh?.()
+    const run = this.store.getRun(runId)
+    const stages = this.store.listStageRuns(runId)
+    const decisions = [...stages]
+      .reverse()
+      .flatMap((stage) => (stage.decisions ?? []).map((item) => ({ ...item, stage })))
+    const decision = decisions.find((item) => item.verdict === 'rework'
+      && item.stage.status === 'succeeded'
+      && (target.stage === undefined || item.stage.stage === target.stage || stepKeyOf(item.stage) === target.stage)
+      && (target.slot === undefined || item.stage.slot === target.slot))
+    assertOutfit(
+      decision !== undefined,
+      'decision-required',
+      '要先人工裁决「需返工」才能返工（返工是花钱动作，不接受口头指令）',
+      { runId, stage: target.stage ?? null },
+    )
+    const stage = String(target.stage ?? decision.stage.stage)
+    const slot = target.slot ?? decision.stage.slot ?? undefined
+    const result = await this.rerunStage(runId, { stage, ...(slot === undefined ? {} : { slot }) }, { bypassCache: stage === 'P1' })
+    return { ...result, run, from: { stage, slot: slot ?? null } }
+  }
+
+  /**
+   * 全流程诊断：按顺序看完 P1→P2 每件→P3 的产物，给出缺陷首次出现的阶段与依据。
+   * 结论存 Run；**出口受两级揭晓约束**（所有段每个候选都首评 + 裁决后才揭晓）。
+   *
+   * @param {string} runId
+   * @returns {Promise<any>}
+   */
+  async diagnose(runId) {
+    await this.store.refresh?.()
+    const run = this.store.getRun(runId)
+    const recipe = this.store.getRecipe(run.recipeId)
+    const steps = this.stepsFor(recipe)
+    const stageRuns = this.store.listStageRuns(runId).filter((item) => item.status === 'succeeded' && item.outputPath !== null)
+    assertOutfit(stageRuns.length > 0, 'invalid-stage', '这条记录还没有可诊断的产物')
+
+    const ordered = []
+    for (const step of steps) {
+      const candidates = stageRuns.filter((item) => stepKeyOf(item) === step.key)
+      const latest = candidates.reduce((best, item) => (best === null || item.attemptNo >= best.attemptNo ? item : best), null)
+      if (latest === null) continue
+      ordered.push({ step, stage: latest, artifacts: this.artifactsOf(latest) })
+    }
+    const gallery = []
+    for (const entry of ordered) {
+      for (const artifact of entry.artifacts) {
+        if (gallery.length >= 8) break
+        gallery.push(artifact.path)
+      }
+    }
+    const config = this.settings.getReview()
+    assertOutfit(
+      Boolean(config.enabled && config.endpoint && config.model && config.key),
+      'invalid-stage',
+      '请先配置并启用视觉评审模型（任务中心 → 评审模型）',
+    )
+    const refs = await this.#refsOf(gallery.map((path) => ({ path })))
+    const timeline = ordered
+      .map((entry) => `${entry.step.label}：第 ${entry.stage.attemptNo} 次，产物 ${entry.artifacts.map((item) => item.artifactId).join('、')}`)
+      .join('\n')
+    const body = [
+      '你在看一条穿搭生成记录的完整过程，图片按时间顺序排列（P1 模特底图 → 每件换装 → 场景）。',
+      '时间线：',
+      timeline,
+      '请找出「缺陷第一次出现」的位置并说明证据；判不准就写 unknown，不要硬猜。',
+      `只返回 JSON：{"defectType":"${DEFECT_TYPE_IDS.join('|')}","defectStage":"${FINDING_STAGES.join('|')}","evidence":"最多300字","likelyCause":"可能原因","reworkSuggestion":"建议怎么返工","confidence":"certain|uncertain"}`,
+    ].join('\n')
+    this.#reserveReview(runId)
+    let result
+    try {
+      result = await requestReview({ config, template: { body }, images: refs.map((ref) => ({ bytes: ref.bytes, mime: ref.mime })) }, { fetchImpl: this.fetchImpl, timeoutMs: config.timeoutMs })
+      this.#reviewPool(runId).settle(true)
+    } catch (error) {
+      this.#reviewPool(runId).settle(false)
+      throw error
+    }
+    const raw = result.scores ?? {}
+    const defectType = DEFECT_TYPE_IDS.includes(raw.defectType) ? raw.defectType : 'unknown'
+    const defectStage = FINDING_STAGES.includes(raw.defectStage) ? raw.defectStage : 'unknown'
+    const confidence = raw.confidence === 'uncertain' || defectStage === 'unknown' ? 'uncertain' : 'certain'
+    const diagnosis = {
+      available: true,
+      defectType,
+      defectTypeLabel: DEFECT_TYPES[defectType] ?? '未知',
+      defectStage,
+      evidence: typeof raw.evidence === 'string' ? raw.evidence.slice(0, 1000) : '',
+      likelyCause: typeof raw.likelyCause === 'string' ? raw.likelyCause.slice(0, 1000) : '',
+      reworkSuggestion: typeof raw.reworkSuggestion === 'string' ? raw.reworkSuggestion.slice(0, 1000) : '',
+      confidence,
+      model: config.model,
+      at: this.now(),
+      // 诊断覆盖了哪些段（揭晓条件要用：全部段每个候选都首评 + 裁决）。
+      covers: ordered.map((entry) => ({
+        stageId: entry.stage.id,
+        key: entry.step.key,
+        artifacts: entry.artifacts.map((item) => item.artifactId),
+      })),
+    }
+    await this.store.setRunDiagnosis(runId, diagnosis)
+    return diagnosis
+  }
+
+  /**
+   * Agent 提优化方案（只读指标，不建实验、不改版本）。
+   * 人点了「采纳为实验」才会真的花钱跑对照。
+   *
+   * @param {any} report 周报（含九项指标与高频问题）
+   * @returns {Promise<any>}
+   */
+  async proposeOptimization(report) {
+    const config = this.settings.getReview()
+    assertOutfit(
+      Boolean(config.enabled && config.endpoint && config.model && config.key),
+      'invalid-stage',
+      '请先配置并启用评审模型（它同时负责提方案）',
+    )
+    const summary = [
+      `样本：${report?.runs ?? 0} 套；整套可用率 ${pct(report?.metrics?.setUsable?.rate)}；候选可用率 ${pct(report?.metrics?.artifactUsable?.rate)}`,
+      `人机一致率 ${pct(report?.metrics?.agreement?.rate)}；定位一致率 ${pct(report?.metrics?.defectAgreement?.rate)}`,
+      `返工改善率 ${pct(report?.metrics?.reworkImprove?.rate)}；返工挽回率 ${pct(report?.metrics?.reworkRecover?.rate)}`,
+      `高频问题：${(report?.problems ?? []).map((item) => `${item.stage}${item.slot === null ? '' : `·${item.slot}`} ${item.defectTypeLabel ?? item.defectType} ×${item.count}`).join('；') || '（本周没有）'}`,
+    ].join('\n')
+    const body = [
+      '你在做穿搭生成流程的优化提案。下面是本周的评分与缺陷统计：',
+      summary,
+      '请给一个**只改一处**的具体方案，并说明为什么它能改善最贵的那类问题。',
+      `只返回 JSON：{"problem":"要解决的问题","hypothesis":"假设","field":"${'model.id|params.aspect|params.count|params.styleHint|prompts.P1|prompts.P2|prompts.P3|prompts.P4|garmentOrder|review.model|review.template|review.thresholds|rework.mode'}","change":"具体怎么改（一句话）","targetMetric":"预期改善哪个指标","reps":整数,"budgetRequests":{"image":整数,"review":整数}}`,
+    ].join('\n')
+    this.#reserveReview('proposal')
+    let result
+    try {
+      result = await requestReview({ config, template: { body }, images: [] }, { fetchImpl: this.fetchImpl, timeoutMs: config.timeoutMs })
+      this.#reviewPool('proposal').settle(true)
+    } catch (error) {
+      this.#reviewPool('proposal').settle(false)
+      throw error
+    }
+    const raw = result.scores ?? {}
+    return {
+      problem: String(raw.problem ?? ''),
+      hypothesis: String(raw.hypothesis ?? ''),
+      field: String(raw.field ?? ''),
+      change: String(raw.change ?? ''),
+      targetMetric: String(raw.targetMetric ?? ''),
+      reps: Number.isInteger(Number(raw.reps)) && Number(raw.reps) >= 1 ? Math.min(20, Number(raw.reps)) : 3,
+      budgetRequests: {
+        image: Number.isFinite(Number(raw?.budgetRequests?.image)) ? Number(raw.budgetRequests.image) : null,
+        review: Number.isFinite(Number(raw?.budgetRequests?.review)) ? Number(raw.budgetRequests.review) : null,
+      },
+      model: config.model,
+      at: this.now(),
+      // 只是草稿：必须人确认后才建实验。
+      draft: true,
+    }
+  }
+
+  /**
    * 详情：记录 + 每段（含历史尝试）+ 汇总。
    * @param {string} runId
    * @returns {any}
@@ -453,18 +956,50 @@ export class RunPipeline {
         error: stage?.error ?? null,
         providerId: stage?.providerId ?? null,
         model: stage?.model ?? null,
+        // 评分与裁决按**候选**归属：一张好一张坏不能被平均。
+        stageId: stage?.id ?? null,
+        artifacts: stage === null ? [] : this.artifactsOf(stage).map((artifact) => ({
+          ...artifact,
+          ratings: (stage.ratings ?? []).filter((rating) => rating.artifactId === artifact.artifactId),
+          decisions: (stage.decisions ?? []).filter((decision) => decision.artifactId === artifact.artifactId),
+        })),
       }
     })
+    const failStages = stageRuns.filter((item) => item.review !== null && item.review.verdict === 'fail')
+    const needsDecision = failStages.some((item) => (item.decisions ?? []).length === 0)
+    let flowVersion = null
+    if (run.flowVersionId !== null) {
+      try {
+        flowVersion = this.store.getFlowVersion(run.flowVersionId)
+      } catch {
+        flowVersion = null
+      }
+    }
+    let batch = null
+    if (run.batchId !== null) {
+      try {
+        batch = this.store.getBatch(run.batchId)
+      } catch {
+        batch = null
+      }
+    }
     return {
       run,
       recipe,
       steps: rows,
       history: stageRuns,
+      // 「待裁决」是派生标记：有 fail 评审且还没人裁决 → true（Run 状态仍是 succeeded，不改状态机）。
+      needsDecision,
+      flowVersion,
+      batch,
+      diagnosis: run.diagnosis ?? null,
       summary: {
         calls: stageRuns.reduce((sum, item) => sum + (item.attempts?.length ?? 0), 0),
         cacheHits: stageRuns.filter((item) => item.cacheHit === true).length,
         durationMs: stageRuns.reduce((sum, item) => sum + (item.durationMs ?? 0), 0),
         outputs: run.outputs.length,
+        ratings: stageRuns.reduce((sum, item) => sum + (item.ratings?.length ?? 0), 0),
+        decisions: stageRuns.reduce((sum, item) => sum + (item.decisions?.length ?? 0), 0),
       },
     }
   }
@@ -506,6 +1041,9 @@ export class RunPipeline {
       return await this.store.transitionRun(runId, 'succeeded', { at: this.now() })
     } catch (error) {
       if (error instanceof CanceledError || this.cancels.has(runId)) {
+        // 取消发生在「段已置 running、请求还没发」的缝里：把在途段收口成失败，
+        // 否则面板会看到一段永远停在 running（实测取消测试偶发）。
+        await this.#closeRunningStages(runId, '已取消：这一段没有产出')
         return this.store.getRun(runId)
       }
       const failure = this.#failureOf(error)
@@ -533,8 +1071,15 @@ export class RunPipeline {
     const recipe = this.store.getRecipe(run.recipeId)
     const channel = this.channels.getChannel(recipe.providerId)
     const model = findModel(channel, recipe.model)
-    const prompts = await this.prompts()
-    const steps = this.stepsFor(recipe)
+    const prompts = await this.#promptsForRun(run)
+    const flowSnapshot = this.#flowSnapshotOf(run)
+    const order = Array.isArray(flowSnapshot?.garmentOrder) && flowSnapshot.garmentOrder.length > 0
+      ? flowSnapshot.garmentOrder
+      : GARMENT_ORDER
+    const steps = this.stepsFor(recipe, order)
+    const evaluate = typeof this.settings.getEvaluate === 'function'
+      ? this.settings.getEvaluate()
+      : { reworkMode: 'manual', reviewBudgetPerRun: 20 }
     const garmentCount = steps.filter((step) => step.kind === 'P2').length
     // 预算：P1 一次 + 「换装 + 候选」×（1 次原始 + 返工上限次）。
     // 为什么不是老的 `1 + 件数 + 1 + 2`：返工是从坏的那一段起重算的——脸不像要重跑 P1，
@@ -560,7 +1105,13 @@ export class RunPipeline {
       reviews: 0,
       reworks: 0,
       mock: this.mockOptions.get(runId) ?? null,
+      // 返工方式（manual = 判 fail 只记「待裁决」，不自动再花钱）与双池预算（生图 / 评审各记各的）。
+      reworkMode: evaluate.reworkMode,
+      budget: new RequestBudget({ image: maxCalls, review: evaluate.reviewBudgetPerRun }),
+      bypassCache: options.bypassCache === true,
     }
+    // 事后补评（rateStage / diagnose）与执行期间的 P4 共用一个评审池。
+    this.reviewPools.set(runId, ctx.budget.pools.review)
 
     const fromKey = options.fromStepKey ?? null
     const startIndex = fromKey === null ? 0 : steps.findIndex((step) => step.key === fromKey)
@@ -602,6 +1153,15 @@ export class RunPipeline {
       const review = await this.#runP4(ctx, step, currentPath)
       await this.#touchRun(ctx)
       if (review !== null && review.verdict === 'fail' && review.reworkStage !== null && ctx.reworks < REWORK_LIMIT) {
+        if (ctx.reworkMode !== 'auto') {
+          // 人工评估模式（默认）：只记「待裁决」，不自动再花钱；人点「从这里返工」才跑。
+          ctx.pendingDecision = {
+            stage: review.reworkStage,
+            slot: review.reworkSlot,
+            note: `评审判 fail，等人工裁决（返工方式=人工确认）。建议从 ${review.reworkStage}${review.reworkSlot === null ? '' : ` · ${review.reworkSlot}`} 返工`,
+          }
+          continue
+        }
         const index = steps.findIndex((item) => item.kind === review.reworkStage && (review.reworkSlot === null || item.slot === review.reworkSlot))
         if (index >= 0) {
           ctx.reworks += 1
@@ -616,7 +1176,13 @@ export class RunPipeline {
     const calls = stages.reduce((sum, item) => sum + (item.attempts?.length ?? 0), 0)
     const cacheHits = stages.filter((item) => item.cacheHit === true).length
     const durationMs = Date.now() - ctx.startedAt
-    const costNote = `${calls} 次调用 / 命中缓存 ${cacheHits} 次 / 用时 ${(durationMs / 1000).toFixed(1)} 秒${ctx.reviews > 0 ? ` / 评审 ${ctx.reviews} 次` : ' / 未做质检'}`
+    const budget = ctx.budget.snapshot()
+    const costNote = [
+      `${calls} 次调用 / 命中缓存 ${cacheHits} 次 / 用时 ${(durationMs / 1000).toFixed(1)} 秒`,
+      ctx.reviews > 0 ? `评审 ${ctx.reviews} 次` : '未做质检',
+      `实际请求：生图 ${budget.image.reserved} 次（上限 ${budget.image.limit ?? '不限'}） · 评审 ${budget.review.reserved} 次（上限 ${budget.review.limit ?? '不限'}）`,
+      ctx.pendingDecision === undefined ? '' : ctx.pendingDecision.note,
+    ].filter((item) => item !== '').join(' / ')
     await this.store.patchRun(runId, {
       calls,
       cacheHits,
@@ -636,7 +1202,8 @@ export class RunPipeline {
     const poseId = ctx.recipe.slots['person.pose']
     const key = modelsheetKey({ faceId, poseId, aspect: ctx.recipe.aspect, model: ctx.model.id, promptVersion })
     const cache = await this.modelSheet()
-    const hit = cache.get(key)
+    // 被判「需重做」的底图不能复用：返工时绕过缓存，强制重新出一张（本任务 F4）。
+    const hit = ctx.bypassCache === true ? null : cache.get(key)
 
     const stageRun = await this.#beginStage(ctx, step, {
       inputAssetIds: [faceId, poseId],
@@ -781,6 +1348,8 @@ export class RunPipeline {
         ],
       })
     }
+    // 候选全部记到段上：评分要按「候选」独立归属（`段id#序号`），不能只留第一张。
+    await this.store.patchStageRun(stageRun.id, { outputs })
     await this.store.transitionStageRun(stageRun.id, 'succeeded', { at: this.now(), outputPath: outputs[0] ?? null })
     return { path: outputs[0] ?? null, outputs }
   }
@@ -818,6 +1387,8 @@ export class RunPipeline {
     let lastError = null
     for (let attemptNo = 1; attemptNo <= REVIEW_ATTEMPTS; attemptNo += 1) {
       this.#assertNotCanceled(ctx)
+      // 评审也是上游请求，也要预扣（与生图分开记账）；用完就按「未做质检」收口。
+      this.#reserveReview(ctx.runId)
       try {
         const result = await requestReview(
           {
@@ -828,6 +1399,7 @@ export class RunPipeline {
           },
           { fetchImpl: this.fetchImpl, timeoutMs: reviewConfig.timeoutMs },
         )
+        this.reviewPools.get(ctx.runId)?.settle(true)
         ctx.reviews += 1
         const judged = judgeReview(result.scores, { garments: this.#garmentCategories(ctx) })
         await this.store.patchStageRun(stageRun.id, {
@@ -850,6 +1422,7 @@ export class RunPipeline {
         await this.store.transitionStageRun(stageRun.id, 'succeeded', { at: this.now() })
         return judged
       } catch (error) {
+        this.reviewPools.get(ctx.runId)?.settle(false)
         lastError = error
         if (error instanceof CanceledError) throw error
         if (!(error instanceof GenerationError) || attemptNo === REVIEW_ATTEMPTS) break
@@ -891,7 +1464,24 @@ export class RunPipeline {
     }
     ctx.calls += 1
     const startedAt = this.now()
-    const attempt = { providerId: ctx.channel.id, model: ctx.model.id, startedAt, endedAt: null, error: null }
+    const attempt = {
+      providerId: ctx.channel.id,
+      model: ctx.model.id,
+      startedAt,
+      endedAt: null,
+      error: null,
+      // 最终渲染提示词 + 实际请求参数：写进段记录，「当时到底发了什么」以后能查（F5）。
+      prompt: input.prompt,
+      request: {
+        channelId: ctx.channel.id,
+        family: ctx.channel.family ?? null,
+        model: ctx.model.id,
+        size: ctx.recipe.aspect,
+        n: input.count ?? 1,
+        refs: input.refs.map((ref) => ({ source: ref.source ?? 'asset', label: ref.fileName ?? '', bytes: ref.bytes?.length ?? 0 })),
+        styleHint: ctx.recipe.styleHint || null,
+      },
+    }
     const job = await this.queue.submit({
       channel: ctx.channel,
       model: ctx.model,
@@ -902,6 +1492,8 @@ export class RunPipeline {
       simulate: ctx.mock?.simulate,
       latencyMs: ctx.mock?.latencyMs,
       refSummary: input.refs.map((ref) => ({ source: ref.source ?? 'asset', label: ref.fileName, bytes: ref.bytes.length })),
+      // 预算在队列里**发出前预扣**（自动重试也各算一次），这里只把池子递进去。
+      budget: ctx.budget,
     })
     const settled = await this.queue.whenSettled(job.id)
     attempt.endedAt = this.now()
@@ -916,6 +1508,12 @@ export class RunPipeline {
     }
 
     if (settled.status !== 'succeeded') {
+      // 预算在发出前被拦下：这不是上游故障，别按 upstream 收口（会误导成「重试就好」）。
+      if (settled?.error?.kind === 'budget_exhausted') {
+        throw new OutfitError('budget_exhausted', String(settled.error.message ?? '生图请求预算用完'), {
+          hint: '预算按「实际发出的请求数」计（含自动重试）；要更多就提高上限或整单重跑。',
+        })
+      }
       const failure = this.#failureOfJob(settled)
       attempt.error = { kind: failure.kind, message: failure.message }
       await this.store.patchStageRun(stageRun.id, { attempts: [...this.#attemptsOf(stageRun), attempt] })
@@ -1238,6 +1836,15 @@ export class RunPipeline {
     }
     throw new OutfitError('invalid-stage', `重跑只支持 P1 / P2(带 slot) / P3 / P4，收到 ${stage}`, { stage })
   }
+}
+
+/**
+ * 百分比显示（没有样本时给「—」，不写 0%）。
+ * @param {number|null|undefined} value
+ * @returns {string}
+ */
+function pct(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? `${Math.round(value * 100)}%` : '—'
 }
 
 /**

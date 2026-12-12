@@ -142,6 +142,25 @@ test('生成记录接口：新建 → 列表 → 详情 → 产物图', async ()
     assert.equal(detail.steps[3].review.available, false, '没配评审模型 → 明说未质检')
     assert.ok(detail.run.costNote.includes('调用'))
 
+    const stageId = detail.history.find(stage => stage.stage === 'P2').id
+    const rate = (action, fields = {}) => h.call(RUN_ACTION_PATH, {
+      method: 'POST', body: { id: runId, stageId, action, ...fields },
+    })
+    assert.equal((await rate('rate-stage', { score: 6 })).statusCode, 400)
+    assert.equal((await rate('review-stage')).statusCode, 400)
+    await h.settings.setReview({ endpoint: 'https://review.local/v1', enabled: true, model: 'vision', key: 'test' })
+    h.pipeline.fetchImpl = async (_url, options) => {
+      const content = JSON.parse(options.body).messages[0].content
+      assert.equal(content.filter(part => part.type === 'image_url').length, 3)
+      assert.match(content[0].text, /本轮商品/)
+      // Agent 评图必须同时给「分 + 缺陷类型 + 首次出现阶段 + 依据 + 返工建议」，缺一项就拒收。
+      return Response.json({ choices: [{ message: { content: JSON.stringify({ score: 4, note: '款式一致', defectType: 'none', defectStage: 'unknown', evidence: '上装与商品图一致', reworkSuggestion: '不需要返工', confidence: 'certain' }) } }] })
+    }
+    const ratings = await Promise.all([rate('rate-stage', { score: 2, note: '袖口失真' }), rate('review-stage')])
+    for (const response of ratings) assert.equal(response.statusCode, 200, response.text)
+    const persisted = (await openStore({ dir: h.dir })).getStageRun(stageId).ratings
+    assert.deepEqual(persisted.map(r => [r.source, r.score]).sort(), [['agent', 4], ['human', 2]])
+    await h.settings.setReview({ enabled: false })
     const list = await h.call(RUNS_PATH, { url: RUNS_PATH })
     assert.equal(list.statusCode, 200)
     assert.equal(list.json.runs.length, 1)

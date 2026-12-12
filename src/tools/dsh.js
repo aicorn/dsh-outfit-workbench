@@ -11,7 +11,7 @@ import { createOutfitTools, toHostTool } from './index.js'
 export const HOST_TOOLS_PACKAGE = '@deepseek-ai/dsh-tools'
 
 /**
- * 用注入的 `defineTool` 造六个工具（测试与真机共用）。
+ * 用注入的 `defineTool` 创建工具（测试与真机共用）。
  * @param {(definition: any) => any} defineTool
  * @param {Parameters<typeof createOutfitTools>[0]} deps
  * @returns {any[]}
@@ -21,7 +21,7 @@ export function makeOutfitTools(defineTool, deps) {
 }
 
 /**
- * 真机注册：动态拿宿主的 `defineTool`，把六个工具挂到 `ctx.tools`。
+ * 真机注册：动态拿宿主的 `defineTool`，把工具挂到 `ctx.tools`。
  *
  * 失败不抛给调用方（数据路由 / 面板比工具更重要）：记一条日志，
  * 面板与 `/api/outfit/*` 照常能用，只是会话里看不到这几个工具。

@@ -24,6 +24,7 @@ import {
   writeJson,
 } from '../http.js'
 import { sniffImageMime } from '../domain/image.js'
+import { redactForBlind } from '../pipeline/evaluate.js'
 
 /** 扩展名 → MIME（字节仍以文件头为准）。 */
 const MIME_BY_EXT = Object.freeze({ png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' })
@@ -38,12 +39,27 @@ export const RUN_ACTION_PATH = '/api/outfit/run-action'
 export const RUN_FILE_PATH = '/api/outfit/run-file'
 
 /** 允许的动作（拼错就报错，不静默）。 */
-export const RUN_ACTIONS = Object.freeze(['start', 'cancel', 'rerun-stage', 'rerun-run', 'archive'])
+export const RUN_ACTIONS = Object.freeze([
+  'start',
+  'cancel',
+  'rerun-stage',
+  'rerun-run',
+  'archive',
+  'rate-stage',
+  'review-stage',
+  'verdict-stage',
+  'rework-from',
+  'diagnose',
+])
 
 /**
  * 给面板用的记录形态：补上「每段产物 URL」与「第几件」这类展示信息。
+ *
+ * **所有 agent 结论都必须先过 `redactForBlind`**：没揭晓的分数 / 依据 / 定位 / 诊断
+ * 在这里就被抹掉，前端看不见、网络面板也看不见。
+ *
  * @param {any} detail
- * @param {{ fileBase?: string }} [options]
+ * @param {{ fileBase?: string, reveal?: boolean }} [options]
  * @returns {any}
  */
 export function publicRunDetail(detail, options = {}) {
@@ -53,14 +69,19 @@ export function publicRunDetail(detail, options = {}) {
     const file = relPath.split('/').pop() ?? relPath
     return `${base}?id=${encodeURIComponent(detail.run.id)}&file=${encodeURIComponent(file)}`
   }
+  const safe = options.reveal === true ? detail : redactForBlind(detail)
   return {
-    ...detail,
-    run: { ...detail.run, ...summarizeRun(detail) },
-    steps: detail.steps.map((step) => ({
+    ...safe,
+    run: { ...safe.run, ...summarizeRun(safe) },
+    steps: safe.steps.map((step) => ({
       ...step,
       outputUrl: withUrl(step.outputPath),
+      artifacts: (step.artifacts ?? []).map((artifact) => ({
+        ...artifact,
+        url: withUrl(artifact.path),
+      })),
     })),
-    history: detail.history.map((stageRun) => ({ ...stageRun, outputUrl: withUrl(stageRun.outputPath) })),
+    history: safe.history.map((stageRun) => ({ ...stageRun, outputUrl: withUrl(stageRun.outputPath) })),
     defaults: {
       reviewReady: Boolean(options.reviewReady),
       kinds: kindHints(),
@@ -205,6 +226,64 @@ export function makeRunRoutes(deps) {
         throw new RequestError('bad-field', 400, `action 只接受 ${RUN_ACTIONS.join(' / ')}，收到 ${action}`)
       }
 
+      if (action === 'rate-stage' || action === 'review-stage') {
+        const stageId = bodyText(body, 'stageId', { required: true, max: 120 })
+        const artifactId = bodyText(body, 'artifactId', { max: 160 })
+        const rating = await pipeline.rateStage(id, stageId, {
+          source: action === 'review-stage' ? 'agent' : 'human',
+          score: body.score,
+          note: bodyText(body, 'note', { max: 500 }),
+          artifactId: artifactId === '' ? undefined : artifactId,
+          finding: body?.finding,
+        })
+        if (action === 'review-stage') {
+          // Agent 评分只回「评分已完成」：连 agent 自己也不该看到结论（否则它会去猜）。
+          writeJson(res, 200, { ok: true, rated: true, stageId, artifactId: rating.artifactId })
+          return
+        }
+        // 人工评分提交后，只揭晓**这一个候选**。
+        const detail = pipeline.detail(id)
+        const revealed = redactForBlind(detail).history
+          .find((stage) => stage.id === stageId)?.ratings
+          ?.filter((item) => item.artifactId === rating.artifactId) ?? []
+        writeJson(res, 200, { ok: true, rating, revealedRatings: revealed })
+        return
+      }
+      if (action === 'verdict-stage') {
+        const stageId = bodyText(body, 'stageId', { required: true, max: 120 })
+        const decision = await pipeline.verdict(id, stageId, {
+          artifactId: bodyText(body, 'artifactId', { required: true, max: 160 }),
+          verdict: bodyText(body, 'verdict', { required: true, max: 20 }),
+          finding: body?.finding,
+          note: bodyText(body, 'note', { max: 500 }),
+        })
+        writeJson(res, 200, {
+          ok: true,
+          decision,
+          needsDecision: (pipeline.detail(id).history ?? []).some((stage) => stage?.review?.verdict === 'fail' && (stage.decisions ?? []).length === 0),
+        })
+        return
+      }
+      if (action === 'rework-from') {
+        const result = await pipeline.reworkFrom(id, {
+          stage: bodyText(body, 'stage', { required: true, max: 40 }),
+          slot: bodyText(body, 'slot', { max: 40 }) || undefined,
+        })
+        writeJson(res, 200, { ok: true, from: result.from, step: result.step })
+        return
+      }
+      if (action === 'diagnose') {
+        await pipeline.diagnose(id)
+        const safe = redactForBlind(pipeline.detail(id))
+        writeJson(res, 200, {
+          ok: true,
+          diagnosed: true,
+          revealed: (safe.pendingDiagnosisStages ?? []).length === 0,
+          pendingStages: safe.pendingDiagnosisStages ?? [],
+          diagnosis: safe.diagnosis,
+        })
+        return
+      }
       if (action === 'cancel') {
         await pipeline.cancel(id)
       } else if (action === 'start') {

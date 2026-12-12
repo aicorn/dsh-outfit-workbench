@@ -25,6 +25,8 @@ import { publicReviewConfig } from '../store/settings.js'
 export const REVIEW_MODEL_PATH = '/api/outfit/review-model'
 /** 连通性测试。 */
 export const REVIEW_MODEL_TEST_PATH = '/api/outfit/review-model-test'
+/** 评估配置（返工方式 / 评审预算）。 */
+export const EVALUATE_CONFIG_PATH = '/api/outfit/evaluate-config'
 
 /**
  * 造评审模型路由。
@@ -118,8 +120,35 @@ export function makeSettingsRoutes(deps) {
     }
   }
 
+  /**
+   * 评估配置：返工方式（manual 默认 = 人工确认后才返工）+ 评审请求预算。
+   * @param {import('node:http').IncomingMessage} req
+   * @param {import('node:http').ServerResponse} res
+   */
+  async function handleEvaluateConfig(req, res) {
+    if (!isLoopbackRequest(req)) return sendError(res, 403, 'forbidden', '只允许本机访问')
+    const method = req.method ?? 'GET'
+    if (!allowMethod(res, method, ['GET', 'POST'])) return
+    try {
+      const settings = await deps.getSettings()
+      if (method === 'GET') {
+        writeJson(res, 200, { ok: true, evaluate: settings.getEvaluate() })
+        return
+      }
+      const body = await readJsonBody(req)
+      const saved = await settings.setEvaluate({
+        reworkMode: bodyText(body, 'reworkMode', { max: 20 }) || undefined,
+        reviewBudgetPerRun: Number.isFinite(Number(body?.reviewBudgetPerRun)) ? Number(body.reviewBudgetPerRun) : undefined,
+      })
+      writeJson(res, 200, { ok: true, evaluate: saved })
+    } catch (error) {
+      respondError(res, error)
+    }
+  }
+
   return [
     { kind: 'exact', path: REVIEW_MODEL_PATH, handler: handleReviewModel },
     { kind: 'exact', path: REVIEW_MODEL_TEST_PATH, handler: handleReviewModelTest },
+    { kind: 'exact', path: EVALUATE_CONFIG_PATH, handler: handleEvaluateConfig },
   ]
 }

@@ -48,6 +48,9 @@ window.__ModuleLoader__.load({
       runFile: '/api/outfit/run-file',
       reviewModel: '/api/outfit/review-model',
       reviewModelTest: '/api/outfit/review-model-test',
+      evaluateConfig: '/api/outfit/evaluate-config',
+      evaluate: '/api/outfit/evaluate',
+      blindFile: '/api/outfit/blind-file',
     }
 
     /** 筛选条件存这里（面板关掉再打开，条件还在）。 */
@@ -1700,6 +1703,196 @@ window.__ModuleLoader__.load({
     /**
      * 任务中心主面板：列表 + 详情 + 新建 + 评审模型配置。
      */
+    /**
+     * 复盘页签：九项指标 + 流程版本 / 素材批次 / 对照实验（逐对盲评）。
+     * 盲评的身份由**服务端**藏着（`/api/outfit/blind-file?token=`），面板想显示也拿不到。
+     */
+    function ReviewPanel({ onZoom }) {
+      const [library, setLibrary] = useState(null)
+      const [report, setReport] = useState(null)
+      const [error, setError] = useState('')
+      const [busy, setBusy] = useState('')
+      const [proposal, setProposal] = useState(null)
+      const [form, setForm] = useState({ batchId: '', versionA: '', versionB: '', hypothesis: '', reps: 3 })
+      const load = async () => {
+        setError('')
+        try {
+          const [lib, weekly] = await Promise.all([
+            requestJson(API.evaluate + '?view=library'),
+            requestJson(API.evaluate + '?view=weekly'),
+          ])
+          setLibrary(lib)
+          setReport(weekly.report)
+          setForm((prev) => ({
+            ...prev,
+            batchId: prev.batchId === '' ? (lib.batches?.[0]?.id ?? '') : prev.batchId,
+            versionA: prev.versionA === '' ? (lib.flows?.[0]?.id ?? '') : prev.versionA,
+            versionB: prev.versionB === '' ? (lib.flows?.[1]?.id ?? '') : prev.versionB,
+          }))
+        } catch (err) {
+          setError(err.message)
+        }
+      }
+      useEffect(() => {
+        void load()
+      }, [])
+      const act = async (body) => {
+        setBusy(String(body.action))
+        setError('')
+        try {
+          const result = await postJson(API.evaluate, body)
+          if (body.action === 'propose') setProposal(result.proposal ?? null)
+          await load()
+        } catch (err) {
+          setError(err.message)
+        } finally {
+          setBusy('')
+        }
+      }
+      const pct = (value) => (typeof value === 'number' ? Math.round(value * 100) + '%' : '—')
+      const metrics = report?.metrics ?? null
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '12px' } },
+        error === '' ? null : h('div', { key: 'err', role: 'alert', style: styles.banner('error') }, error),
+        h(WeeklyBlock, { key: 'weekly', report, metrics, busy, pct, onRefresh: load, onPropose: () => act({ action: 'propose' }) }),
+        proposal === null ? null : h(ProposalBlock, { key: 'proposal', proposal }),
+        h(ExperimentBlock, { key: 'experiments', library, form, setForm, busy, act }),
+        h(FlowBlock, { key: 'flows', library, form, busy, act }))
+    }
+
+    /** 本周块：九项指标 + 高频问题 + 提方案入口。 */
+    function WeeklyBlock({ report, metrics, busy, pct, onRefresh, onPropose }) {
+      const body = report === null || metrics === null
+        ? h('div', { style: styles.small }, '还没有数据')
+        : h('div', { style: styles.small },
+            h('div', null, `${report.runs} 套 · 已评估 ${metrics.setUsable.rated} 套 · 整套可用 ${pct(metrics.setUsable.rate)} · 候选可用 ${pct(metrics.artifactUsable.rate)}`),
+            h('div', null, `人机一致 ${pct(metrics.agreement.rate)} · 定位一致 ${pct(metrics.defectAgreement.rate)} · 返工改善 ${pct(metrics.reworkImprove.rate)} · 返工挽回 ${pct(metrics.reworkRecover.rate)}`),
+            h('div', null, `各阶段人工均分：${Object.entries(metrics.stageAvg).map(([key, value]) => key + ' ' + (value.avg === null ? '—' : value.avg.toFixed(1))).join(' · ') || '（还没有人工评分）'}`),
+            h('div', null, `高频问题：${(report.problems ?? []).map((item) => `${item.stage}${item.slot === null ? '' : '·' + item.slot} ${item.defectType} ×${item.count}`).join('；') || '（本周没有）'}`),
+            h('div', null, report.note))
+      return h('div', { style: styles.section },
+        h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
+          h('h3', { style: { margin: 0 } }, '本周（周一 00:00 起）'),
+          h('div', { style: { display: 'flex', gap: '6px' } },
+            h('button', { type: 'button', style: styles.buttonSmall, onClick: () => void onRefresh() }, '刷新'),
+            h('button', { type: 'button', style: styles.buttonSmall, disabled: busy !== '', onClick: () => void onPropose() }, '让 Agent 提优化方案'))),
+        body)
+    }
+
+    /** 优化方案草稿（人点了才建实验）。 */
+    function ProposalBlock({ proposal }) {
+      return h('div', { style: styles.section },
+        h('h3', { style: { marginTop: 0 } }, '优化方案草稿（人点了才建实验）'),
+        h('div', { style: styles.small },
+          h('div', null, '问题：' + proposal.problem),
+          h('div', null, '假设：' + proposal.hypothesis),
+          h('div', null, `唯一主变化项：${proposal.field} → ${proposal.change}`),
+          h('div', null, '目标指标：' + proposal.targetMetric),
+          h('div', null, `建议配对 ${proposal.reps} 对 · 预算 生图 ${proposal.budgetRequests?.image ?? '—'} / 评审 ${proposal.budgetRequests?.review ?? '—'}`)))
+    }
+
+    /** 实验块：建批 + 逐对盲评 + 揭盲 + 采纳。 */
+    function ExperimentBlock({ library, form, setForm, busy, act }) {
+      const experiments = library?.experiments ?? []
+      const rows = experiments.length === 0
+        ? [h('div', { key: 'empty', style: styles.small }, '还没有实验：先选批次与两个流程版本。')]
+        : experiments.map((experiment) => h(ExperimentRow, { key: experiment.id, experiment, busy, act }))
+      return h('div', { style: styles.section },
+        h('h3', { style: { marginTop: 0 } }, '对照实验（同批素材 · 一对一配对 · 逐对盲评）'),
+        h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' } },
+          h('select', { value: form.batchId, 'aria-label': '批次', onChange: (e) => setForm({ ...form, batchId: e.target.value }) },
+            (library?.batches ?? []).map((batch) => h('option', { key: batch.id, value: batch.id }, `${batch.id}（${(batch.assets ?? []).length} 张素材 / ${batch.runs} 条记录）`))),
+          h('select', { value: form.versionA, 'aria-label': '旧版', onChange: (e) => setForm({ ...form, versionA: e.target.value }) },
+            (library?.flows ?? []).map((flow) => h('option', { key: flow.id, value: flow.id }, `A ${flow.label}${flow.isDefault ? '（默认）' : ''}`))),
+          h('select', { value: form.versionB, 'aria-label': '新版', onChange: (e) => setForm({ ...form, versionB: e.target.value }) },
+            (library?.flows ?? []).map((flow) => h('option', { key: flow.id, value: flow.id }, `B ${flow.label}`))),
+          h('input', { value: form.hypothesis, placeholder: '假设（例如：提示词强调保留已有衣物）', maxLength: 200, onChange: (e) => setForm({ ...form, hypothesis: e.target.value }) }),
+          h('select', { value: form.reps, 'aria-label': '配对套数', onChange: (e) => setForm({ ...form, reps: Number(e.target.value) }) },
+            [3, 5, 8, 10].map((n) => h('option', { key: n, value: n }, `${n} 对`))),
+          h('button', {
+            type: 'button',
+            style: styles.buttonSmall,
+            disabled: busy !== '' || form.batchId === '' || form.versionA === '' || form.versionB === '' || form.versionA === form.versionB,
+            onClick: () => void act({ action: 'experiment.create', batchId: form.batchId, versionA: form.versionA, versionB: form.versionB, hypothesis: form.hypothesis, reps: form.reps }),
+          }, '建实验（两版各跑 N 套）')),
+        rows)
+    }
+
+    /** 单个实验：逐对投票 → 揭盲 → 采纳 / 拒绝。 */
+    function ExperimentRow({ experiment, busy, act }) {
+      const [reason, setReason] = useState('')
+      const votes = experiment.votes ?? []
+      const pairs = (experiment.pairs ?? []).map((pair) => {
+        const myVote = votes.find((vote) => vote.index === pair.index)
+        const sideView = (label, side) => h('div', { key: label, style: { display: 'flex', flexDirection: 'column', gap: '2px' } },
+          side?.url
+            ? h('img', { src: side.url, alt: label, loading: 'lazy', style: { display: 'block', width: 64, height: 80, objectFit: 'contain' } })
+            : h('span', { style: styles.small }, '（缺图）'),
+          h('span', { style: styles.small }, label + (side?.version === null || side?.version === undefined ? '' : ' · ' + side.version)))
+        const voteButton = (pick, text) => h('button', {
+          type: 'button',
+          style: styles.buttonSmall,
+          disabled: busy !== '' || experiment.revealed === true,
+          onClick: () => void act({ action: 'experiment.vote', id: experiment.id, index: pair.index, pick }),
+        }, myVote !== undefined && myVote.pick === pick ? '✓ ' + text : text)
+        return h('div', { key: pair.index, style: { display: 'flex', gap: '8px', alignItems: 'center', marginTop: '6px' } },
+          h('span', { style: styles.small }, `第 ${pair.index} 对`),
+          sideView('左', pair.left),
+          sideView('右', pair.right),
+          voteButton('left', '左更好'),
+          voteButton('right', '右更好'),
+          voteButton('tie', '差不多'))
+      })
+      const reveal = experiment.reveal ?? null
+      const decision = experiment.decision ?? null
+      const revealBlock = experiment.revealed !== true
+        ? h('button', {
+            type: 'button',
+            style: styles.buttonSmall,
+            disabled: busy !== '' || votes.length === 0,
+            onClick: () => void act({ action: 'experiment.reveal', id: experiment.id }),
+          }, '揭盲')
+        : h('div', { style: styles.small },
+            h('div', null, `A ${experiment.versionA} · B ${experiment.versionB}`),
+            h('div', null, `胜 ${reveal?.votes?.win ?? 0} / 平 ${reveal?.votes?.tie ?? 0} / 负 ${reveal?.votes?.loss ?? 0} · ${reveal?.conclusion ?? ''}`),
+            h('div', null, `样本：A ${reveal?.sample?.progress?.setsA ?? 0}/8 套 · B ${reveal?.sample?.progress?.setsB ?? 0}/8 套 · 有效配对 ${reveal?.sample?.progress?.judgedPairs ?? 0}/8`),
+            decision === null
+              ? h('div', { style: { display: 'flex', gap: '6px', marginTop: '4px', alignItems: 'center' } },
+                  h('input', { value: reason, placeholder: '采纳 / 拒绝的理由（必填）', maxLength: 400, onChange: (e) => setReason(e.target.value) }),
+                  h('button', { type: 'button', style: styles.buttonSmall, disabled: busy !== '' || reason === '', onClick: () => void act({ action: 'experiment.decide', id: experiment.id, verdict: 'adopted', reason }) }, '采用新版'),
+                  h('button', { type: 'button', style: styles.buttonSmall, disabled: busy !== '' || reason === '', onClick: () => void act({ action: 'experiment.decide', id: experiment.id, verdict: 'rejected', reason }) }, '拒绝'))
+              : h('div', null, `已决定：${decision.verdict === 'adopted' ? '采用新版' : '拒绝'} · ${decision.reason}`))
+      return h('div', { style: { marginTop: '10px', paddingTop: '8px', borderTop: '1px dashed rgba(0,0,0,0.12)' } },
+        h('div', { style: styles.small }, `${experiment.id} · ${experiment.status} · 主变化项 ${experiment.primaryChange || '—'} · ${experiment.reps} 对`),
+        experiment.hypothesis === '' ? null : h('div', { style: styles.small }, '假设：' + experiment.hypothesis),
+        pairs,
+        revealBlock)
+    }
+
+    /** 流程版本块：快照 + 恢复默认 + 用此版本重跑。 */
+    function FlowBlock({ library, form, busy, act }) {
+      const flows = library?.flows ?? []
+      const rows = flows.length === 0
+        ? [h('div', { key: 'empty', style: styles.small }, '还没有流程版本（跑出一条生成记录后自动生成）。')]
+        : flows.map((flow) => h('div', { key: flow.id, style: { marginTop: '6px' } },
+            h('div', { style: styles.small }, `${flow.label} · ${flow.id} · ${flow.snapshot?.model?.id ?? '?'} · ${flow.createdAt}`
+              + (flow.isDefault ? ' · 当前默认' : '')),
+            h('div', { style: { display: 'flex', gap: '6px', marginTop: '4px', alignItems: 'center' } },
+              h('button', { type: 'button', style: styles.buttonSmall, disabled: busy !== '' || flow.isDefault === true, onClick: () => void act({ action: 'flow.restore', id: flow.id, reason: '面板恢复' }) }, '恢复为默认'),
+              h('button', { type: 'button', style: styles.buttonSmall, disabled: busy !== '' || form.batchId === '', onClick: () => void act({ action: 'flow.rerun', flowVersionId: flow.id, batchId: form.batchId }) }, '用此版本 + 当前批次重跑'),
+              h('details', null,
+                h('summary', { style: styles.small }, '快照'),
+                h('pre', { style: { ...styles.small, whiteSpace: 'pre-wrap', maxHeight: '180px', overflow: 'auto' } }, JSON.stringify({
+                  model: flow.snapshot?.model,
+                  params: flow.snapshot?.params,
+                  garmentOrder: flow.snapshot?.garmentOrder,
+                  prompts: Object.fromEntries(Object.entries(flow.snapshot?.prompts ?? {}).map(([stage, item]) => [stage, { version: item.version, hash: item.hash }])),
+                  review: flow.snapshot?.review,
+                  rework: flow.snapshot?.rework,
+                }, null, 1))))))
+      return h('div', { style: styles.section },
+        h('h3', { style: { marginTop: 0 } }, '流程版本（不可变快照）'),
+        rows)
+    }
     function TasksPanel() {
       const [runs, setRuns] = useState([])
       const [reviewReady, setReviewReady] = useState(false)
@@ -1786,8 +1979,7 @@ window.__ModuleLoader__.load({
         setBusy(true)
         try {
           const data = await postJson(API.runAction, { id, action, ...extra })
-          if (data?.run !== undefined) setDetail(data.run)
-          else await openDetail(id)
+          await openDetail(data?.run?.run?.id ?? id)
           await load()
           setError('')
           setNotice(`${action === 'cancel' ? '已取消' : action === 'archive' ? '已归档到图库' : action === 'rerun-run' ? '已新建一条记录并开始跑' : '已开始重跑'}`)
@@ -1900,6 +2092,12 @@ window.__ModuleLoader__.load({
               onRerunRun: () => act(detail.run.id, 'rerun-run'),
               onRerunStage: (step) => act(detail.run.id, 'rerun-stage', { stage: step.kind, slot: step.slot ?? undefined }),
               onRefresh: () => openDetail(detail.run.id),
+              onRated: (stageId, rating) => setDetail(current => {
+                if (current?.run.id !== detail.run.id) return current
+                return { ...current, history: current.history.map(stage => stage.id === stageId
+                  ? { ...stage, ratings: [...(stage.ratings ?? []).filter(item => item.at !== rating.at || item.source !== rating.source), rating] }
+                  : stage) }
+              }),
             }),
         creating
           ? h(CreateRunDrawer, {
@@ -2004,7 +2202,105 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** 详情抽屉：四段进度 + 每段输入输出 + 调用次数 + 错误原文 + 操作。 */
+    /** 阶段评分卡：人工先独立评（盲评）→ 揭晓两方依据与分差 → 裁决 / 定向返工。 */
+    const DEFECT_OPTIONS = [
+      ['none', '无缺陷'], ['face_mismatch', '脸不像'], ['pose_error', '姿势错'],
+      ['garment_gone', '已有衣物被吃掉'], ['garment_wrong', '新件款式/颜色错'],
+      ['body_artifact', '人体崩'], ['scene_drift', '背景或光照跑偏'], ['subject_changed', '人物被改'],
+    ]
+    function StageRating({ stage, runId, ready, onChanged, onZoom }) {
+      const artifacts = Array.isArray(stage.artifacts) && stage.artifacts.length > 0
+        ? stage.artifacts
+        : [{ artifactId: null, url: stage.outputUrl, ratings: [], decisions: [] }]
+      const [draft, setDraft] = useState({})
+      const [pending, setPending] = useState('')
+      const [error, setError] = useState('')
+      const fieldOf = (artifactId, key) => draft[`${artifactId}:${key}`] ?? ''
+      const setField = (artifactId, key, value) => setDraft((prev) => ({ ...prev, [`${artifactId}:${key}`]: value }))
+      const call = async (body) => {
+        setPending(String(body.action) + String(body.artifactId ?? ''))
+        setError('')
+        try {
+          await postJson(API.runAction, body)
+          await onChanged?.()
+        } catch (err) {
+          setError(err.message)
+        } finally {
+          setPending('')
+        }
+      }
+      const targets = { P1: ['正脸', '姿势'], P2: ['上一轮穿搭', '本轮商品'], P3: ['换装结果', '环境'] }
+      const refs = stage.inputAssetIds.map((id, index) => ({
+        label: targets[stage.stage]?.[index] ?? '参考图',
+        url: String(id).startsWith('runs/')
+          ? API.runFile + '?id=' + encodeURIComponent(runId) + '&file=' + encodeURIComponent(String(id).split('/').pop())
+          : API.assetFile + '?id=' + encodeURIComponent(id) + '&which=original',
+      }))
+      const busy = pending !== ''
+      return h('details', { style: { marginTop: '10px' } },
+        h('summary', null, [
+          stage.stage, stage.slot, '第' + stage.attemptNo + '次',
+          artifacts.length > 1 ? artifacts.length + ' 张候选' : '1 张',
+          (stage.ratings ?? []).length > 0 ? (stage.ratings ?? []).length + ' 条评分' : '',
+          stage.agentRated === true ? 'Agent 已评' : '',
+        ].filter(Boolean).join(' · ')),
+        h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '6px' } },
+          [...refs, { label: '本段产物', url: stage.outputUrl }].filter((pic) => Boolean(pic.url)).map((pic) =>
+            h('button', { key: pic.label, type: 'button', style: styles.buttonSmall, onClick: () => onZoom(pic.url) },
+              h('img', { src: pic.url, alt: pic.label, loading: 'lazy', style: { display: 'block', width: 80, height: 96, objectFit: 'contain' } }),
+              pic.label))),
+        artifacts.map((artifact, index) => {
+          const human = (artifact.ratings ?? []).filter((item) => item.source === 'human')
+          const agent = (artifact.ratings ?? []).filter((item) => item.source === 'agent')
+          const decision = (artifact.decisions ?? []).slice(-1)[0] ?? null
+          const first = human.find((item) => item.firstHuman === true) ?? null
+          const current = human.slice(-1)[0] ?? null
+          const revealed = human.length > 0
+          const key = artifact.artifactId ?? 'stage'
+          const score = fieldOf(key, 'score')
+          const note = fieldOf(key, 'note')
+          const defectType = fieldOf(key, 'type') || 'none'
+          const defectStage = fieldOf(key, 'stage') || stage.stage
+          const finding = { defectType, defectStage, evidence: note || '（人工判断）', reworkSuggestion: note || '（人工判断）' }
+          return h('div', { key: key, style: { marginTop: '8px', paddingTop: '6px', borderTop: '1px dashed rgba(0,0,0,0.12)' } },
+            artifacts.length > 1 ? h('div', { style: styles.small }, '候选 #' + (index + 1)) : null,
+            revealed
+              ? h('div', { style: styles.small },
+                  h('div', null, 'Agent · ' + (agent[0]?.model ?? '（没有）') + ' · ' + (agent[0] === undefined ? '—' : agent[0].score + '/5') + ' · ' + (agent[0]?.note ?? '')),
+                  h('div', null, '人工首评（已锁定）· ' + (first?.score ?? '—') + '/5 · ' + (first?.note ?? '')),
+                  current !== null && current.firstHuman !== true
+                    ? h('div', null, '当前判定 · ' + current.score + '/5 · ' + (current.note ?? ''))
+                    : null,
+                  first !== null && agent[0] !== undefined
+                    ? h('div', null, `分差 ${Math.abs(agent[0].score - first.score)} · 评分${Math.abs(agent[0].score - first.score) <= 1 ? '一致' : '不一致'} · 定位${agent[0].finding?.defectStage === decision?.finding?.defectStage ? '一致' : '不一致'}`)
+                    : null,
+                  decision
+                    ? h('div', null, '裁决：' + (decision.verdict === 'usable' ? '可用' : '需返工')
+                        + (decision.finding?.defectType && decision.finding.defectType !== 'none' ? ' · ' + decision.finding.defectType + ' · 首次出现在 ' + decision.finding.defectStage : ''))
+                    : null)
+              : h('div', { style: styles.small }, stage.agentRated === true ? 'Agent 已评：提交你的评分后揭晓（盲评）' : '还没有 Agent 结论'),
+            h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '6px' } },
+              h('select', { value: score, 'aria-label': '人工评分', onChange: (event) => setField(key, 'score', event.target.value) },
+                h('option', { value: '' }, '选择评分'),
+                ['严重偏离', '明显缺陷', '需修改', '可用', '高度符合'].map((label, i) =>
+                  h('option', { key: i, value: i + 1 }, (i + 1) + ' · ' + label))),
+              h('input', { value: note, maxLength: 500, placeholder: '评分依据（选填）', onChange: (event) => setField(key, 'note', event.target.value) }),
+              h('button', { type: 'button', style: styles.buttonSmall, disabled: busy || score === '', onClick: () => call({ id: runId, stageId: stage.id, artifactId: artifact.artifactId, action: 'rate-stage', score: Number(score), note }) }, '保存人工评分'),
+              h('button', { type: 'button', style: styles.buttonSmall, disabled: busy || ready !== true, onClick: () => call({ id: runId, stageId: stage.id, artifactId: artifact.artifactId, action: 'review-stage' }) }, '请 Agent 评图')),
+            h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '6px', alignItems: 'center' } },
+              h('select', { value: defectType, 'aria-label': '缺陷类型', onChange: (event) => setField(key, 'type', event.target.value) },
+                DEFECT_OPTIONS.map(([value, label]) => h('option', { key: value, value }, label))),
+              h('select', { value: defectStage, 'aria-label': '首次出现阶段', onChange: (event) => setField(key, 'stage', event.target.value) },
+                ['P1', 'P2', 'P3', 'unknown'].map((value) => h('option', { key: value, value }, '首次出现在 ' + value))),
+              h('button', { type: 'button', style: styles.buttonSmall, disabled: busy || artifact.artifactId == null, onClick: () => call({ id: runId, stageId: stage.id, artifactId: artifact.artifactId, action: 'verdict-stage', verdict: 'usable', finding, note }) }, '可用'),
+              h('button', { type: 'button', style: styles.buttonSmall, disabled: busy || artifact.artifactId == null, onClick: () => call({ id: runId, stageId: stage.id, artifactId: artifact.artifactId, action: 'verdict-stage', verdict: 'rework', finding, note }) }, '这需返工'),
+              decision?.verdict === 'rework'
+                ? h('button', { type: 'button', style: styles.buttonSmall, disabled: busy, onClick: () => call({ id: runId, action: 'rework-from', stage: stage.stage, slot: stage.slot ?? undefined }) }, '从这里返工')
+                : null),
+            error === '' ? null : h('div', { role: 'alert', style: styles.banner('error') }, error))
+        }))
+    }
+
     function RunDetailDrawer(props) {
       const { detail, busy, onClose, onCancel, onArchive, onRerunRun, onRerunStage, onRefresh, debug, channelOf, onZoom } = props
       const run = detail.run
@@ -2068,6 +2364,43 @@ window.__ModuleLoader__.load({
                   h('div', { style: { marginTop: '4px', whiteSpace: 'pre-wrap' } }, run.error.message),
                 ),
             detail.steps.map((step) => h(StageRow, { key: step.key, step, run, busy, active, onRerunStage, debug, onZoom })),
+            detail.needsDecision === true
+              ? h('div', { style: styles.banner('warn') }, '评审判 fail 但还没人裁决：看完阶段卡后点「可用」或「这需返工」（返工方式=人工确认，不点不会花钱）。')
+              : null,
+            run.flowVersionId === null || run.flowVersionId === undefined
+              ? h('div', { style: styles.small }, '流程版本：未记录（历史数据，无快照）')
+              : h('div', { style: styles.small }, `流程 ${detail.flowVersion?.label ?? run.flowVersionId} · 批次 ${detail.batch?.id ?? run.batchId ?? '—'}`
+                  + (detail.flowVersion?.isDefault === true ? '（当前默认）' : '')),
+            detail.diagnosis === null || detail.diagnosis === undefined
+              ? null
+              : h('details', null,
+                  h('summary', null, '全流程诊断'),
+                  (detail.pendingDiagnosisStages ?? []).length > 0
+                    ? h('div', { style: styles.small }, `诊断已完成；还需裁决 ${(detail.pendingDiagnosisStages ?? []).join('、')} 后才能揭晓（盲评）`)
+                    : h('div', { style: styles.small },
+                        `缺陷：${detail.diagnosis.defectTypeLabel} · 首次出现 ${detail.diagnosis.defectStage}`,
+                        h('div', null, `证据：${detail.diagnosis.evidence}`),
+                        h('div', null, `可能原因：${detail.diagnosis.likelyCause}`),
+                        h('div', null, `返工建议：${detail.diagnosis.reworkSuggestion}`),
+                        detail.diagnosis.confidence === 'uncertain' ? h('div', null, '（模型标了不确定，以人工判断为准）') : null)),
+            h('div', { style: { display: 'flex', gap: '6px', marginTop: '6px' } },
+              h('button', {
+                type: 'button',
+                style: styles.buttonSmall,
+                disabled: busy || detail.defaults?.reviewReady !== true,
+                onClick: async () => {
+                  try {
+                    await postJson(API.runAction, { id: run.id, action: 'diagnose' })
+                    onRefresh()
+                  } catch (err) {
+                    window.alert?.(err.message)
+                  }
+                },
+              }, '全流程诊断')),
+            h('h3', null, '阶段评分'),
+            (detail.history ?? []).filter(stage => stage.status === 'succeeded' && stage.outputUrl).map(stage =>
+              h(StageRating, { key: stage.id, stage, runId: run.id, ready: detail.defaults?.reviewReady, onChanged: onRefresh, onZoom })),
+
             h(
               'div',
               { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '4px' } },
@@ -2661,7 +2994,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** 顶部两个页签（图库 / 生图）。 */
+    /** 顶部页签（图库 / 生图 / 任务中心 / 复盘）。 */
     function StudioPanel() {
       const [tab, setTab] = useState('gallery')
       return h(
@@ -2673,13 +3006,20 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', style: tab === 'gallery' ? styles.tabOn : styles.tab, onClick: () => setTab('gallery') }, '图库'),
           h('button', { type: 'button', style: tab === 'generate' ? styles.tabOn : styles.tab, onClick: () => setTab('generate') }, '生图'),
           h('button', { type: 'button', style: tab === 'tasks' ? styles.tabOn : styles.tab, onClick: () => setTab('tasks') }, '任务中心'),
+          h('button', { type: 'button', style: tab === 'review' ? styles.tabOn : styles.tab, onClick: () => setTab('review') }, '复盘'),
           h(
             'span',
             { style: { ...styles.small, alignSelf: 'center', marginLeft: 'auto' } },
-            tab === 'gallery' ? '素材与标签' : tab === 'generate' ? '选模型 → 出图 → 看大图' : '一次出图 = 一条生成记录：看进度 / 重跑单段 / 取消',
+            tab === 'gallery' ? '素材与标签' : tab === 'generate' ? '选模型 → 出图 → 看大图' : tab === 'review' ? '九项指标 · 流程版本 · 对照实验盲评' : '一次出图 = 一条生成记录：看进度 / 重跑单段 / 取消',
           ),
         ),
-        tab === 'gallery' ? h(GalleryPanel) : tab === 'generate' ? h(GeneratePanel) : h(TasksPanel),
+        tab === 'gallery'
+          ? h(GalleryPanel)
+          : tab === 'generate'
+            ? h(GeneratePanel)
+            : tab === 'review'
+              ? h(ReviewPanel, { onZoom: (url) => { if (typeof window !== 'undefined') window.open(url, '_blank') } })
+              : h(TasksPanel),
       )
     }
 
@@ -3596,6 +3936,8 @@ window.__ModuleLoader__.load({
         ChannelRow,
         ChannelFormDrawer,
         TasksPanel,
+        ReviewPanel,
+        StageRating,
         RunRow,
         RunDetailDrawer,
         StageRow,

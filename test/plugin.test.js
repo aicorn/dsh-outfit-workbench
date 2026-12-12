@@ -174,7 +174,7 @@ test('plugin: 渠道页签的组件能在假 React 里渲染出来（不崩、�
       if (id === 'react') return React
       throw new Error(`客户端不该 require 其他模块：${id}`)
     })
-    const { StudioPanel, GeneratePanel, ChannelSettingsDrawer, ChannelRow, ChannelFormDrawer, capabilityChips, modelOptions, jobStatusText, isJobActive } = moduleReturn.__internals
+    const { StudioPanel, GeneratePanel, ChannelSettingsDrawer, ChannelRow, ChannelFormDrawer, ReviewPanel, StageRating, capabilityChips, modelOptions, jobStatusText, isJobActive } = moduleReturn.__internals
 
     /** 渲染出来的文本节点（用来断言文案真的出现了）。 */
     const texts = []
@@ -251,6 +251,24 @@ test('plugin: 渠道页签的组件能在假 React 里渲染出来（不崩、�
     render(React.createElement(StudioPanel))
     assert.ok(texts.includes('图库') && texts.includes('生图'), '顶部两个页签要都在')
     assert.ok(texts.includes('任务中心'), 'T4 要加第三个页签「任务中心」')
+    assert.ok(texts.includes('复盘'), '本任务要加「复盘」页签')
+
+    // 复盘页：没数据时也要能渲染（不联网、不崩），并把「本周」块画出来。
+    texts.length = 0
+    render(React.createElement(ReviewPanel, { onZoom: () => {} }))
+    assert.ok(texts.some((text) => text.includes('本周')), '复盘页要有本周指标块')
+    assert.ok(texts.some((text) => text.includes('对照实验')), '复盘页要有对照实验块')
+
+    // 阶段评分卡：只有 agent 评过、人工还没评时，必须只说「提交后揭晓」（盲评）。
+    texts.length = 0
+    render(React.createElement(StageRating, {
+      stage: { id: 'stage-1', stage: 'P2', slot: 'product.top', attemptNo: 1, inputAssetIds: [], outputUrl: '/api/outfit/run-file?id=r1&file=a.png', agentRated: true, ratings: [], artifacts: [{ artifactId: 'stage-1#1', url: '/api/outfit/run-file?id=r1&file=a.png', ratings: [], decisions: [] }] },
+      runId: 'r1',
+      ready: true,
+      onChanged: () => {},
+      onZoom: () => {},
+    }))
+    assert.ok(texts.some((text) => text.includes('提交你的评分后揭晓')), '盲评：提交前不显示 agent 结论')
 
     // 生图主窗：有渠道快照时，舞台占位 + 右侧控制栏都在（含「出图」按钮与参考图上限提示）
     render(React.createElement(GeneratePanel, { initialSnapshot: snapshot }))
@@ -586,7 +604,7 @@ test('plugin: 渠道页签的组件能在假 React 里渲染出来（不崩、�
   }
 })
 
-test('plugin: apply 注册六个 agent 工具，且每个都带 output.schema + render（T5）', async () => {
+test('plugin: apply 注册 agent 工具，且每个都带 output.schema + render（T5）', async () => {
   const host = await import('../src/index.js')
   const registered = []
   /** @type {any[]} */
@@ -612,9 +630,9 @@ test('plugin: apply 注册六个 agent 工具，且每个都带 output.schema + 
   assert.deepEqual(
     registered.map((tool) => tool.name),
     [...host.TOOL_NAMES],
-    '六个工具必须全挂上，名字与 TOOL_NAMES 一致',
+    '所有工具必须全挂上，名字与 TOOL_NAMES 一致',
   )
-  assert.equal(registered.length, 6)
+  assert.equal(registered.length, 10)
   for (const definition of definitions) {
     // 架构 §13.6 的硬约束：output 必须是 { schema, render }，否则安装直接失败。
     assert.equal(typeof definition.output?.schema, 'object')

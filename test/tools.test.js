@@ -155,7 +155,7 @@ test('tokenize：中文二元组 + 拉丁词，零依赖也能对上「牛仔」
   assert.ok(tokens.includes('blue'))
 })
 
-test('工具集：六个工具名字齐全，宿主格式 output 是 { schema, render }', () => {
+test('工具集：工具名字齐全，宿主格式 output 是 { schema, render }', () => {
   const fakeDefineTool = (definition) => definition
   const deps = {
     getStore: async () => ({ refresh: async () => {}, listAssets: () => [], listTags: () => [], getTag: () => null }),
@@ -441,6 +441,8 @@ test('返工预算：QA 一直判 fail 时能跑完 2 次返工，不会撞预�
     const settings = await openSettings({ dir })
     // 假评审模型：永远说「脸不像」，逼流水线一直返工（不联网、不花钱）。
     await settings.setReview({ endpoint: 'https://review.local/v1', model: 'fake-vision', key: 'k', enabled: true })
+    // 默认「人工确认后才返工」；这一条测自动返工路径，显式切到 auto。
+    await settings.setEvaluate({ reworkMode: 'auto' })
     const reviewBody = JSON.stringify({
       choices: [
         {

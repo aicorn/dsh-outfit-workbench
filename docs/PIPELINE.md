@@ -168,3 +168,13 @@ prompt: keep the person and the clothes in image 1 exactly the same; replace the
 - **原子写在 Windows 上加退避重试**（T5 真机）：`rename` 覆盖「此刻被打开着」的 `index.json` 会回 `EPERM`，以前会一路冒到流水线把整条记录判失败。现在 `src/store/atomic.js` 的 `replaceFile()` 对 `EPERM / EACCES / EBUSY / ENOTEMPTY / EEXIST` 退避重试（≈1.6s 内 8 次），仍失败就退化「复制覆盖 + 删临时文件」，最后才抛带错误码的话。
 - **收尾不再把已成功的记录改成 failed**（T5 稳定性）：后台收尾与「成功后重跑某段」交错时会撞非法迁移（`succeeded → failed`）；现在收尾先看状态，已落定就直接返回。
 
+
+## 9. 分阶段评分 / 定向返工 / 盲评复盘（本任务新增）
+
+P1–P4 之外多了三样东西，细节见 [`EVALUATION.md`](EVALUATION.md)：
+
+1. **逐段评分**：每段每个候选（`段id#序号`）可打 1–5 分 + 依据；Agent 同时给缺陷四要素（类型 / 首次出现阶段 / 依据 / 返工建议）。人工提交前一律盲评（接口层脱敏）。
+2. **人工评估模式**：`settings.evaluate.reworkMode` 默认 `manual`——P4 判 fail 只标「待裁决」，人点「从这里返工」才跑（`auto` 保留旧行为）。
+3. **流程版本 + 素材批次**：流程快照（模型 / 参数 / 四段提示词正文 / 换装顺序 / 评审规则 / 返工策略）与素材批次（id + sha256 + 标签 + 属性）分开存；换素材不出新流程版本，改流程一定出。历史版本可原样重跑、对比、恢复默认。
+
+预算口径也跟着改了：**按实际上游请求数**（含自动重试）在**发出前预扣**，生图池与评审池分开记账。

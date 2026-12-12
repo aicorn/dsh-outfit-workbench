@@ -13,6 +13,7 @@ import { createAsset, updateAssetRecord } from '../domain/asset.js'
 import { createTag, countTagUsage, hasSameNameTag, normalizeTagName } from '../domain/tag.js'
 import { slotsOfGroup } from '../domain/slots.js'
 import { createRecipe } from '../domain/recipe.js'
+import { createRating, normalizeFinding } from '../domain/rubric.js'
 import {
   createRun,
   createStageRun,
@@ -33,11 +34,23 @@ export const INDEX_FILE = 'index.json'
 export const ASSETS_DIR = 'assets'
 
 /**
- * 空索引（六张表都是「id → 记录」的对象，迁移 SQLite 时一一对应）。
- * @returns {{ version: number, assets: Record<string, any>, tags: Record<string, any>, recipes: Record<string, any>, runs: Record<string, any>, stageRuns: Record<string, any> }}
+ * 空索引（九张表都是「id → 记录」的对象，迁移 SQLite 时一一对应）。
+ * 本任务新增三张表：`flowVersions`（流程版本快照）/ `batches`（素材批次）/ `experiments`（对照实验）+ 审计日志。
+ * @returns {{ version: number, assets: Record<string, any>, tags: Record<string, any>, recipes: Record<string, any>, runs: Record<string, any>, stageRuns: Record<string, any>, flowVersions: Record<string, any>, batches: Record<string, any>, experiments: Record<string, any>, audit: any[] }}
  */
 export function emptyIndex() {
-  return { version: INDEX_VERSION, assets: {}, tags: {}, recipes: {}, runs: {}, stageRuns: {} }
+  return {
+    version: INDEX_VERSION,
+    assets: {},
+    tags: {},
+    recipes: {},
+    runs: {},
+    stageRuns: {},
+    flowVersions: {},
+    batches: {},
+    experiments: {},
+    audit: [],
+  }
 }
 
 /**
@@ -715,6 +728,271 @@ export class OutfitStore {
       index.stageRuns[id] = updated
       return { ...updated }
     })
+  }
+
+  /**
+   * 给某一段的某个产物追加一条评分（人工 / Agent）。
+   *
+   * 三条规矩：
+   * 1. 必须钉到具体产物（`artifactId`）与第几次尝试——多候选时不能糊在一起；
+   * 2. **人工首评永久留存**：某个产物第一次的人工分标 `firstHuman:true`，之后改分只追加新记录；
+   * 3. 只能评「有产物且成功」的段，别的状态直接报错（不产生空分数）。
+   *
+   * @param {string} runId
+   * @param {string} stageId
+   * @param {{ source: 'human'|'agent', score: any, note?: string, model?: string|null, artifactId: string, attemptNo: number, finding?: any, at: string }} input
+   * @returns {Promise<any>}
+   */
+  /**
+   * 存全流程诊断结论（Run 级；揭晓与否由出口层脱敏决定）。
+   * @param {string} id
+   * @param {any} diagnosis
+   * @returns {Promise<any>}
+   */
+  async setRunDiagnosis(id, diagnosis) {
+    return this.#mutate((index) => {
+      const run = index.runs[id]
+      assertOutfit(run !== undefined, 'not-found', `取不到生成记录：${id}`, { id })
+      run.diagnosis = diagnosis
+      return { ...run }
+    })
+  }
+
+  async appendStageRating(runId, stageId, input) {
+    const rating = createRating(input)
+    return this.#mutate((index) => {
+      const stage = index.stageRuns[stageId]
+      assertOutfit(stage?.runId === runId, 'not-found', '找不到本次生成中的阶段记录')
+      assertOutfit(stage.status === 'succeeded' && Boolean(stage.outputPath), 'invalid-stage', '该阶段没有可评分的产物')
+      const ratings = Array.isArray(stage.ratings) ? stage.ratings : []
+      const hasFirstHuman = ratings.some((item) => item.source === 'human'
+        && item.artifactId === rating.artifactId
+        && item.firstHuman === true)
+      const next = {
+        ...rating,
+        firstHuman: rating.source === 'human' && !hasFirstHuman,
+      }
+      stage.ratings = [...ratings, next]
+      return next
+    })
+  }
+
+  /**
+   * 人工裁决（可用 / 需返工 + 缺陷定位），按产物独立记。
+   * @param {string} runId
+   * @param {string} stageId
+   * @param {{ artifactId: string, verdict: 'usable'|'rework', finding?: any, note?: string, at: string }} input
+   * @returns {Promise<any>}
+   */
+  async appendStageDecision(runId, stageId, input) {
+    assertOutfit(input?.verdict === 'usable' || input?.verdict === 'rework', 'invalid-decision', '裁决只接受 usable / rework')
+    assertOutfit(typeof input?.artifactId === 'string' && input.artifactId.length > 0, 'invalid-decision', '裁决必须钉到具体产物（artifactId）')
+    const decision = {
+      artifactId: input.artifactId,
+      verdict: input.verdict,
+      finding: normalizeFinding(input.finding),
+      note: typeof input.note === 'string' ? input.note.slice(0, 500) : '',
+      at: typeof input.at === 'string' && input.at.length > 0 ? input.at : new Date(0).toISOString(),
+    }
+    return this.#mutate((index) => {
+      const stage = index.stageRuns[stageId]
+      assertOutfit(stage?.runId === runId, 'not-found', '找不到本次生成中的阶段记录')
+      assertOutfit(stage.status === 'succeeded', 'invalid-stage', '只有跑成功的段才能裁决')
+      stage.decisions = [...(Array.isArray(stage.decisions) ? stage.decisions : []), decision]
+      return decision
+    })
+  }
+
+  // ─── 流程版本 / 素材批次 / 对照实验 / 审计（本任务新增） ─────────────────
+
+  /**
+   * @param {string} id
+   * @returns {any}
+   */
+  getFlowVersion(id) {
+    const found = this.index.flowVersions[id]
+    if (found === undefined) throw new OutfitError('not-found', `取不到流程版本：${id}`, { id })
+    return { ...found, snapshot: found.snapshot }
+  }
+
+  /**
+   * @returns {any[]}
+   */
+  listFlowVersions() {
+    return Object.values(this.index.flowVersions)
+      .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)) || String(a.id).localeCompare(String(b.id)))
+      .map((item) => ({ ...item }))
+  }
+
+  /**
+   * 新增一个流程版本（冻结，不可改）。
+   * @param {Record<string, any>} input
+   * @returns {Promise<any>}
+   */
+  async addFlowVersion(input) {
+    assertOutfit(input?.snapshot !== null && typeof input?.snapshot === 'object', 'invalid-flow', '流程版本必须有快照')
+    assertOutfit(typeof input?.fingerprint === 'string' && input.fingerprint.length > 0, 'invalid-flow', '流程版本必须有指纹')
+    return this.#mutate((index) => {
+      assertOutfit(index.flowVersions[input.id] === undefined, 'duplicate-id', `流程版本 id 已存在：${input.id}`, { id: input.id })
+      const record = {
+        id: input.id,
+        label: typeof input.label === 'string' ? input.label : input.id,
+        fingerprint: input.fingerprint,
+        snapshot: input.snapshot,
+        frozen: true,
+        source: typeof input.source === 'string' ? input.source : 'auto',
+        createdAt: typeof input.createdAt === 'string' ? input.createdAt : new Date(0).toISOString(),
+        isDefault: input.isDefault === true,
+      }
+      for (const item of Object.values(index.flowVersions)) item.isDefault = false
+      index.flowVersions[record.id] = record
+      index.audit.push({ at: record.createdAt, kind: 'flow-version-create', id: record.id, source: record.source })
+      return { ...record }
+    })
+  }
+
+  /**
+   * 恢复某个流程版本为默认（人点才调，写审计）。
+   * @param {string} id
+   * @param {{ at: string, reason?: string }} options
+   * @returns {Promise<any>}
+   */
+  async restoreFlowVersion(id, options = {}) {
+    return this.#mutate((index) => {
+      const target = index.flowVersions[id]
+      assertOutfit(target !== undefined, 'not-found', `取不到流程版本：${id}`, { id })
+      const from = Object.values(index.flowVersions).find((item) => item.isDefault === true)?.id ?? null
+      for (const item of Object.values(index.flowVersions)) item.isDefault = false
+      target.isDefault = true
+      index.audit.push({
+        at: typeof options.at === 'string' ? options.at : new Date(0).toISOString(),
+        kind: 'flow-version-restore',
+        from,
+        to: id,
+        reason: typeof options.reason === 'string' ? options.reason : '',
+      })
+      return { ...target }
+    })
+  }
+
+  /**
+   * 默认流程版本（没有就 null）。
+   * @returns {any|null}
+   */
+  defaultFlowVersion() {
+    const found = Object.values(this.index.flowVersions).find((item) => item.isDefault === true)
+    return found === undefined ? null : { ...found }
+  }
+
+  /**
+   * @param {string} id
+   * @returns {any}
+   */
+  getBatch(id) {
+    const found = this.index.batches[id]
+    if (found === undefined) throw new OutfitError('not-found', `取不到素材批次：${id}`, { id })
+    return { ...found }
+  }
+
+  /**
+   * @returns {any[]}
+   */
+  listBatches() {
+    return Object.values(this.index.batches)
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+      .map((item) => ({ ...item }))
+  }
+
+  /**
+   * 按指纹取批次（同素材集合复用同一批次）。
+   * @param {string} fingerprint
+   * @returns {any|null}
+   */
+  findBatchByFingerprint(fingerprint) {
+    const found = Object.values(this.index.batches).find((item) => item.fingerprint === fingerprint)
+    return found === undefined ? null : { ...found }
+  }
+
+  /**
+   * @param {Record<string, any>} input
+   * @returns {Promise<any>}
+   */
+  async addBatch(input) {
+    assertOutfit(Array.isArray(input?.assets) && input.assets.length > 0, 'invalid-batch', '素材批次不能是空的')
+    assertOutfit(typeof input?.fingerprint === 'string' && input.fingerprint.length > 0, 'invalid-batch', '素材批次必须有指纹')
+    return this.#mutate((index) => {
+      assertOutfit(index.batches[input.id] === undefined, 'duplicate-id', `素材批次 id 已存在：${input.id}`, { id: input.id })
+      const record = {
+        id: input.id,
+        fingerprint: input.fingerprint,
+        assets: input.assets,
+        createdAt: typeof input.createdAt === 'string' ? input.createdAt : new Date(0).toISOString(),
+      }
+      index.batches[record.id] = record
+      return { ...record }
+    })
+  }
+
+  /**
+   * @param {string} id
+   * @returns {any}
+   */
+  getExperiment(id) {
+    const found = this.index.experiments[id]
+    if (found === undefined) throw new OutfitError('not-found', `取不到实验：${id}`, { id })
+    return { ...found }
+  }
+
+  /**
+   * @returns {any[]}
+   */
+  listExperiments() {
+    return Object.values(this.index.experiments)
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+      .map((item) => ({ ...item }))
+  }
+
+  /**
+   * @param {Record<string, any>} input
+   * @returns {Promise<any>}
+   */
+  async addExperiment(input) {
+    assertOutfit(typeof input?.id === 'string' && input.id.length > 0, 'invalid-experiment', '实验必须有 id')
+    return this.#mutate((index) => {
+      assertOutfit(index.experiments[input.id] === undefined, 'duplicate-id', `实验 id 已存在：${input.id}`, { id: input.id })
+      index.experiments[input.id] = input
+      return { ...input }
+    })
+  }
+
+  /**
+   * 改实验的非结果字段（状态 / 追加配对 / 结果 / 决策）。
+   * @param {string} id
+   * @param {Record<string, any>} patch
+   * @returns {Promise<any>}
+   */
+  async patchExperiment(id, patch) {
+    return this.#mutate((index) => {
+      const current = index.experiments[id]
+      assertOutfit(current !== undefined, 'not-found', `取不到实验：${id}`, { id })
+      const next = { ...current, ...patch, id: current.id }
+      index.experiments[id] = next
+      if (patch?.decision !== undefined) {
+        index.audit.push({ at: next.decidedAt ?? new Date(0).toISOString(), kind: 'experiment-decision', id, decision: patch.decision })
+      }
+      return { ...next }
+    })
+  }
+
+  /**
+   * 审计日志（流程版本创建 / 恢复、实验采纳）。
+   * @param {{ limit?: number }} [filter]
+   * @returns {any[]}
+   */
+  listAudit(filter = {}) {
+    const items = Array.isArray(this.index.audit) ? [...this.index.audit] : []
+    const limit = Number.isInteger(filter.limit) && filter.limit > 0 ? filter.limit : undefined
+    return (limit === undefined ? items : items.slice(-limit)).map((item) => ({ ...item }))
   }
 
   // ─── 概览 ───────────────────────────────────────────────────────────────

@@ -1786,8 +1786,7 @@ window.__ModuleLoader__.load({
         setBusy(true)
         try {
           const data = await postJson(API.runAction, { id, action, ...extra })
-          if (data?.run !== undefined) setDetail(data.run)
-          else await openDetail(id)
+          await openDetail(data?.run?.run?.id ?? id)
           await load()
           setError('')
           setNotice(`${action === 'cancel' ? '已取消' : action === 'archive' ? '已归档到图库' : action === 'rerun-run' ? '已新建一条记录并开始跑' : '已开始重跑'}`)
@@ -1900,6 +1899,12 @@ window.__ModuleLoader__.load({
               onRerunRun: () => act(detail.run.id, 'rerun-run'),
               onRerunStage: (step) => act(detail.run.id, 'rerun-stage', { stage: step.kind, slot: step.slot ?? undefined }),
               onRefresh: () => openDetail(detail.run.id),
+              onRated: (stageId, rating) => setDetail(current => {
+                if (current?.run.id !== detail.run.id) return current
+                return { ...current, history: current.history.map(stage => stage.id === stageId
+                  ? { ...stage, ratings: [...(stage.ratings ?? []).filter(item => item.at !== rating.at || item.source !== rating.source), rating] }
+                  : stage) }
+              }),
             }),
         creating
           ? h(CreateRunDrawer, {
@@ -2005,6 +2010,54 @@ window.__ModuleLoader__.load({
     }
 
     /** 详情抽屉：四段进度 + 每段输入输出 + 调用次数 + 错误原文 + 操作。 */
+    function StageRating({ stage, runId, ready, onRated, onZoom }) {
+      const [score, setScore] = useState('')
+      const [note, setNote] = useState('')
+      const [pending, setPending] = useState(false)
+      const [error, setError] = useState('')
+      const save = async (action) => {
+        setPending(true)
+        setError('')
+        try {
+          const result = await postJson(API.runAction, { id: runId, stageId: stage.id, action, score: Number(score), note })
+          if (action === 'rate-stage') {
+            setScore('')
+            setNote('')
+          }
+          onRated(stage.id, result.rating)
+        } catch (err) {
+          setError(err.message)
+        } finally {
+          setPending(false)
+        }
+      }
+      const targets = {
+        P1: ['正脸', '姿势'],
+        P2: ['上一轮穿搭', '本轮商品'],
+        P3: ['换装结果', '环境'],
+      }
+      const pictures = stage.inputAssetIds.map((id, index) => ({
+        label: targets[stage.stage]?.[index] ?? '参考图',
+        url: id.startsWith('runs/')
+          ? API.runFile + '?id=' + encodeURIComponent(runId) + '&file=' + encodeURIComponent(id.split('/').pop())
+          : API.assetFile + '?id=' + encodeURIComponent(id) + '&which=original',
+      }))
+      pictures.push({ label: '本轮产物', url: stage.outputUrl })
+      return h('details', null,
+        h('summary', null, [stage.stage, stage.slot, '第' + stage.attemptNo + '次', (stage.ratings?.length ?? 0) + '条评分'].filter(Boolean).join(' · ')),
+        h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px' } }, pictures.map(pic =>
+          h('button', { key: pic.label, type: 'button', style: styles.buttonSmall, onClick: () => onZoom(pic.url) },
+            h('img', { src: pic.url, alt: pic.label, loading: 'lazy', style: { display: 'block', width: 88, height: 100, objectFit: 'contain' } }), pic.label))),
+        (stage.ratings ?? []).map((item, i) => h('div', { key: i }, (item.source === 'agent' ? 'Agent · ' + item.model : '人工') + ' · ' + item.score + '/5 ' + item.note)),
+        h('select', { value: score, 'aria-label': '人工评分', onChange: e => setScore(e.target.value) },
+          h('option', { value: '' }, '选择评分'),
+          ['严重偏离', '明显缺陷', '需修改', '可用', '高度符合'].map((label, i) => h('option', { key: i, value: i + 1 }, (i + 1) + ' · ' + label))),
+        h('input', { value: note, maxLength: 500, placeholder: '评分依据（选填）', onChange: e => setNote(e.target.value) }),
+        h('button', { type: 'button', disabled: pending || !score, onClick: () => save('rate-stage') }, '保存人工评分'),
+        h('button', { type: 'button', disabled: pending || !ready, onClick: () => save('review-stage') }, '请 Agent 评图'),
+        error ? h('div', { role: 'alert', style: styles.banner('error') }, error) : null)
+    }
+
     function RunDetailDrawer(props) {
       const { detail, busy, onClose, onCancel, onArchive, onRerunRun, onRerunStage, onRefresh, debug, channelOf, onZoom } = props
       const run = detail.run
@@ -2068,6 +2121,10 @@ window.__ModuleLoader__.load({
                   h('div', { style: { marginTop: '4px', whiteSpace: 'pre-wrap' } }, run.error.message),
                 ),
             detail.steps.map((step) => h(StageRow, { key: step.key, step, run, busy, active, onRerunStage, debug, onZoom })),
+            h('h3', null, '阶段评分'),
+            (detail.history ?? []).filter(stage => stage.status === 'succeeded' && stage.outputUrl).map(stage =>
+              h(StageRating, { key: stage.id, stage, runId: run.id, ready: detail.defaults?.reviewReady, onRated: props.onRated, onZoom })),
+
             h(
               'div',
               { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '4px' } },

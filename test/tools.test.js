@@ -155,7 +155,7 @@ test('tokenize：中文二元组 + 拉丁词，零依赖也能对上「牛仔」
   assert.ok(tokens.includes('blue'))
 })
 
-test('工具集：六个工具名字齐全，宿主格式 output 是 { schema, render }', () => {
+test('工具集：工具名字齐全，宿主格式 output 是 { schema, render }', () => {
   const fakeDefineTool = (definition) => definition
   const deps = {
     getStore: async () => ({ refresh: async () => {}, listAssets: () => [], listTags: () => [], getTag: () => null }),

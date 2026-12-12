@@ -717,6 +717,18 @@ export class OutfitStore {
     })
   }
 
+  async appendStageRating(runId, stageId, rating) {
+    return this.#mutate((index) => {
+      const stage = index.stageRuns[stageId]
+      assertOutfit(stage?.runId === runId, 'not-found', '找不到本次生成中的阶段记录')
+      assertOutfit(stage.status === 'succeeded' && Boolean(stage.outputPath), 'invalid-stage', '该阶段没有可评分的产物')
+      assertOutfit(Number.isInteger(rating.score) && rating.score >= 1 && rating.score <= 5, 'invalid-stage', '评分须为 1 至 5 的整数')
+      assertOutfit(typeof rating.note === 'string' && rating.note.length <= 500, 'invalid-stage', '评语最多 500 字')
+      stage.ratings = [...(stage.ratings ?? []), rating]
+      return rating
+    })
+  }
+
   // ─── 概览 ───────────────────────────────────────────────────────────────
 
   /**

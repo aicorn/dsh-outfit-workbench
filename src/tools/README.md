@@ -13,6 +13,7 @@
 | `outfit_create_run` | 建生成记录并开跑（默认**不等**结果，返回 runId）；缺件不硬跑、渠道不支持换装在建记录前就拒绝 |
 | `outfit_get_run` | 状态 / 每段产物 / 调用与缓存次数 / 评审分 / 候选图绝对路径 |
 | `outfit_rerun_stage` | 只重跑某一段（P2 要带 slot），后面各段跟着重算 |
+| `outfit_review_stage` | 按 stageId 对一次 P1、P2 或 P3 产物调用视觉评审，保存 1–5 分与依据 |
 | `outfit_archive` | 把成功记录的全部候选归档进图库 `output` 槽位（带 provenance） |
 
 ## 分工（架构 §9.1）

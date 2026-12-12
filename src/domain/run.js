@@ -280,6 +280,7 @@ export function createStageRun(input) {
     model: typeof raw.model === 'string' && raw.model.length > 0 ? raw.model : null,
     slot: typeof raw.slot === 'string' && raw.slot.length > 0 ? raw.slot : null,
     notes: Array.isArray(raw.notes) ? raw.notes.map((note) => String(note)) : [],
+    ratings: Array.isArray(raw.ratings) ? raw.ratings : [],
     review: normalizeReview(raw.review),
     durationMs: Number.isFinite(raw.durationMs) && raw.durationMs >= 0 ? Math.round(raw.durationMs) : null,
     createdAt: typeof raw.createdAt === 'string' && raw.createdAt.length > 0 ? raw.createdAt : new Date(0).toISOString(),

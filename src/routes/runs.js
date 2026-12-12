@@ -38,7 +38,7 @@ export const RUN_ACTION_PATH = '/api/outfit/run-action'
 export const RUN_FILE_PATH = '/api/outfit/run-file'
 
 /** 允许的动作（拼错就报错，不静默）。 */
-export const RUN_ACTIONS = Object.freeze(['start', 'cancel', 'rerun-stage', 'rerun-run', 'archive'])
+export const RUN_ACTIONS = Object.freeze(['start', 'cancel', 'rerun-stage', 'rerun-run', 'archive', 'rate-stage', 'review-stage'])
 
 /**
  * 给面板用的记录形态：补上「每段产物 URL」与「第几件」这类展示信息。
@@ -205,6 +205,16 @@ export function makeRunRoutes(deps) {
         throw new RequestError('bad-field', 400, `action 只接受 ${RUN_ACTIONS.join(' / ')}，收到 ${action}`)
       }
 
+      if (action === 'rate-stage' || action === 'review-stage') {
+        const stageId = bodyText(body, 'stageId', { required: true, max: 120 })
+        const rating = await pipeline.rateStage(id, stageId, {
+          source: action === 'review-stage' ? 'agent' : 'human',
+          score: body.score,
+          note: bodyText(body, 'note', { max: 500 }),
+        })
+        writeJson(res, 200, { ok: true, rating })
+        return
+      }
       if (action === 'cancel') {
         await pipeline.cancel(id)
       } else if (action === 'start') {

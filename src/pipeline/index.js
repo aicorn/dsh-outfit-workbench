@@ -418,6 +418,35 @@ export class RunPipeline {
     return { run: patched, assetIds }
   }
 
+  async rateStage(runId, stageId, { source, score, note = '' }) {
+    const stage = this.store.getStageRun(stageId)
+    assertOutfit(stage.runId === runId, 'not-found', '找不到本次生成中的阶段记录')
+    assertOutfit(stage.status === 'succeeded' && Boolean(stage.outputPath), 'invalid-stage', '该阶段没有可评分的产物')
+    let model = null
+    if (source === 'agent') {
+      const config = this.settings.getReview()
+      assertOutfit(Boolean(config.enabled && config.endpoint && config.model && config.key), 'invalid-stage', '请先配置并启用视觉评审模型')
+      const criteria = {
+        P1: '参考图依次为人脸和姿势。检查身份、姿势和人体完整性。',
+        P2: '参考图依次为上一轮穿搭和本轮商品。检查新商品的款式颜色、之前衣物和人物的保留。',
+        P3: '参考图依次为上一轮穿搭和环境。检查背景光照、人物和穿搭的保留。',
+      }
+      const inputs = stage.inputAssetIds.map(id => id.startsWith(RUNS_DIR + '/') ? { path: id } : id)
+      const images = await this.#refsOf([{ path: stage.outputPath }, ...inputs])
+      const body = '第一张是本阶段产物。' + criteria[stage.stage] +
+        '按阶段目标评分：1 严重偏离，2 明显缺陷，3 需修改，4 可用，5 高度符合。' +
+        '返回 JSON {"score":整数,"note":"指出可见依据，最多500字"}。'
+      const result = await requestReview({ config, template: { body }, images }, { fetchImpl: this.fetchImpl, timeoutMs: config.timeoutMs })
+      score = result.scores.score
+      note = result.scores.note
+      assertOutfit(typeof note === 'string' && note.trim().length > 0, 'invalid-stage', '模型没有返回评分依据')
+      model = config.model
+    } else {
+      assertOutfit(source === 'human', 'invalid-stage', '未知评分来源')
+    }
+    return this.store.appendStageRating(runId, stageId, { source, score, note, model, at: this.now() })
+  }
+
   /**
    * 详情：记录 + 每段（含历史尝试）+ 汇总。
    * @param {string} runId

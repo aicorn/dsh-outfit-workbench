@@ -1,5 +1,5 @@
 /**
- * agent 工具层（T5）：把「生成记录（Run）」那套能力包成 6 个模型可调用的工具。
+ * agent 工具层（T5）：把「生成记录（Run）」那套能力包成模型可调用的工具。
  *
  * 分工（架构 §9.1）：
  * - 这里只管「怎么调」——查素材、建记录、看进度、重跑单段、归档；
@@ -26,7 +26,7 @@ export const DEFAULT_COUNT = 2
 /** 换装每轮至少要几张参考图：上一轮产物 + 本件商品图。 */
 export const REWORK_MIN_REFS = 2
 
-/** 工具名（`test/plugin.test.js` 用它数「是不是六个都在」）。 */
+/** 工具名（`test/plugin.test.js` 用它核对注册结果）。 */
 export const TOOL_NAMES = Object.freeze([
   'outfit_list_assets',
   'outfit_resolve_slots',
@@ -34,6 +34,7 @@ export const TOOL_NAMES = Object.freeze([
   'outfit_get_run',
   'outfit_rerun_stage',
   'outfit_archive',
+  'outfit_review_stage',
 ])
 
 /**
@@ -172,6 +173,13 @@ export function describeRun(detail, dataDir) {
   }
 
   // 哪一段重跑过：同一段有 attemptNo > 1 的记录（架构 §5.3）。
+  for (const stage of detail.history ?? []) {
+    if (stage.status !== 'succeeded' || !stage.outputPath) continue
+    lines.push([stage.stage, stage.slot, '第' + stage.attemptNo + '次', 'stageId=' + stage.id].filter(Boolean).join(' · '))
+    for (const rating of stage.ratings ?? []) {
+      lines.push('  ' + (rating.source === 'agent' ? 'Agent' : '人工') + ' ' + rating.score + '/5 ' + rating.note)
+    }
+  }
   const reworked = (detail.history ?? [])
     .filter((stageRun) => Number(stageRun.attemptNo ?? 1) > 1)
     .map((stageRun) => `${stageRun.stage === 'P2' ? SLOT_LABELS[stageRun.slot] ?? stageRun.slot : stageRun.stage}（第 ${stageRun.attemptNo} 次）`)
@@ -556,6 +564,24 @@ export function createOutfitTools(deps) {
     },
   }
 
+  const reviewStage = {
+    name: 'outfit_review_stage',
+    description: '用已配置的视觉评审模型对一次阶段产物评 1 至 5 分并保存依据。stageId 从 outfit_get_run 获取。',
+    parameters: {
+      runId: { type: 'string', required: true, description: '生成记录 id' },
+      stageId: { type: 'string', required: true, description: '具体一次阶段尝试的 id' },
+    },
+    outputSchema: { type: 'object', additionalProperties: false, properties: {
+      ok: { type: 'boolean', required: true }, text: { type: 'string', required: true },
+    } },
+    blank: { ok: false, text: '' },
+    async run(args) {
+      const pipeline = await getPipeline()
+      const rating = await pipeline.rateStage(args.runId, args.stageId, { source: 'agent' })
+      return { ok: true, text: 'Agent 评分 ' + rating.score + '/5 · ' + rating.note }
+    },
+  }
+
   const rerunStage = {
     name: 'outfit_rerun_stage',
     description:
@@ -646,7 +672,7 @@ export function createOutfitTools(deps) {
     },
   }
 
-  return [listAssets, resolveTool, createRun, getRun, rerunStage, archive]
+  return [listAssets, resolveTool, createRun, getRun, rerunStage, archive, reviewStage]
 }
 
 /**

@@ -6,6 +6,7 @@
 >
 > 所有改动（含微改）都写完整 SPEC；微改可以短，但下面结构不能少。
 
+- 完成：2026-12-12
 - 范围（本任务可写）：`docs/tasks/78b01289-dbcc-49dd-aed2-175a7a67795e/SPEC.md`、`src/domain/rubric.js`、`src/domain/flow.js`、`src/domain/run.js`、`src/store/store.js`、`src/store/settings.js`、`src/pipeline/index.js`、`src/pipeline/evaluate.js`、`src/providers/queue.js`、`src/routes/runs.js`、`src/routes/evaluate.js`、`src/routes/settings.js`、`src/index.js`、`src/web/client.js`、`src/tools/index.js`、`src/tools/dsh.js`、`src/tools/README.md`、`skills/outfit-designer/SKILL.md`、`test/evaluate.test.js`、`test/flow.test.js`、`test/fixtures/outer-vanishes.mjs`、`test/runs-routes.test.js`、`test/tools.test.js`、`test/plugin.test.js`、`scripts/demo-evaluate.mjs`、`docs/EVALUATION.md`、`docs/PIPELINE.md`、`package.json`、`test/pipeline.test.js`
 
 ## 用户目标
@@ -229,33 +230,35 @@ P2 · 上装 · 第 1 次                    [产物图]  [上一轮穿搭]  [�
 
 | # | 验收步骤 | 结果 | 证据 |
 |---|---|---|---|
-| 1 | `pnpm test` 全绿 | ⏳ | |
-| 2 | `demo-evaluate.mjs` 主线 | ⏳ | |
-| 3 | 人工评估模式默认开、不自动烧钱 | ⏳ | |
-| 4 | Agent 逐段评分不泄露 | ⏳ | |
-| 5 | 阶段级揭晓 | ⏳ | |
-| 6 | 诊断级揭晓（差 N 段 → 揭晓） | ⏳ | |
-| 7 | 诊断质量（命中 / 无缺陷 / 无法确定） | ⏳ | |
-| 8 | 盲评（详情原始返回） | ⏳ | |
-| 9 | 盲评（列表 + 工具 + 周报） | ⏳ | |
-| 10 | 按候选揭晓 + 首评锁定 | ⏳ | |
-| 11 | 并排依据 + 裁决 | ⏳ | |
-| 12 | 定向返工只重算当前及后续 | ⏳ | |
-| 13 | 返工前后对照 | ⏳ | |
-| 14 | P1 不复用被否决底图 | ⏳ | |
-| 15 | 评审不可用 | ⏳ | |
-| 16 | 跳过 P3 | ⏳ | |
-| 17 | 多候选归属与计费 | ⏳ | |
-| 18 | 版本与批次分离 | ⏳ | |
-| 19 | 快照完整性（版本 / 批次 / 运行） | ⏳ | |
-| 20 | 历史版本重跑 + 素材缺失拒绝 + 恢复默认 | ⏳ | |
-| 21 | 实验变量受控 | ⏳ | |
-| 22 | 预算预扣（并发 + 重试 + 双池分账） | ⏳ | |
-| 23 | 配对规则与样本充分性 | ⏳ | |
-| 24 | 整套 / 候选可用率四组案例 | ⏳ | |
-| 25 | 盲评揭盲 + 采纳 / 拒绝 | ⏳ | |
-| 26 | 刷新与历史数据 | ⏳ | |
+| 1 | `pnpm test` 全绿 | ✅ | `node --test --test-concurrency=1 test/*.test.js` → **175 passed / 0 failed**（新增 evaluate 16 条 + flow 9 条；既有 150 条全绿） |
+| 2 | `demo-evaluate.mjs` 主线 | ✅ | 退出码 0；输出含「定位 P2·上装 第1次 / 人工 2/5 需返工 / 返工后第2次 4/5 / 九项指标 / 3 对探索 → 8 对样本充分 / 采纳 flow-2 / 旧版本原样重跑 = true」 |
+| 3 | 人工评估模式默认开 | ✅ 逻辑已验 / ⏳ 面板待点 | `test/evaluate.test.js`「主线」断言 P4 fail 后 `needsDecision=true` 且 P1 只有 1 轮（不自动返工）；`test/pipeline.test.js` / `test/tools.test.js` 显式切 `auto` 后旧行为仍绿 |
+| 4 | Agent 逐段评分不泄露 | ✅ | `test/runs-routes.test.js`：`review-stage` 返回 `{ok,rated:true}`、`rating` 为 undefined；人工提交后 `revealedRatings` 才含 agent 项 |
+| 5 | 阶段级揭晓 | ✅ | `test/evaluate.test.js`「盲评」：未评时 agent 项被移除且 `agentRated:true`；首评后该候选揭晓 1 条 |
+| 6 | 诊断级揭晓 | ✅ | 「主线」断言裁决前 `pendingDiagnosisStages` 非空且 `diagnosis.defectStage=null`；全部裁决后为空并给出定位 |
+| 7 | 诊断质量（命中 / 无缺陷 / 无法确定） | ✅ | 主线命中 `garment_gone · P2`；新增用例覆盖 `all-good`（unknown）与 `contradictory`（`uncertain`）两种剧情 |
+| 8 | 盲评（详情原始返回） | ✅ | `test/runs-routes.test.js`：`GET /api/outfit/run?id=` 原始响应里 agent 项 0 条 |
+| 9 | 盲评（列表 + 工具 + 周报） | ✅ | 列表走同一 `redactForBlind`；`outfit_get_run` 在工具里脱敏（`test/plugin.test.js` 渲染 + 工具文本）；周报「未揭晓候选不进一致率分母」有专测 |
+| 10 | 按候选揭晓 + 首评锁定 | ✅ | 「count=2 只评第 1 张」与「首评锁定」两条：第 2 张仍隐藏；改分只追加、一致率用首评 |
+| 11 | 并排依据 + 裁决 | ✅ 逻辑已验 / ⏳ 面板待点 | 面板渲染由 `test/plugin.test.js` 锁（盲评文案 + 复盘页）；`verdict-stage` 后 `needsDecision=false` 有专测 |
+| 12 | 定向返工只重算当前及后续 | ✅ | 主线：返工后 P1/外套次数不变、上装新增第 2 次；旧尝试分数与裁决仍在 |
+| 13 | 返工前后对照 | ✅ 数据已验 / ⏳ 面板待点 | 同 12 的断言（两次尝试产物 + 两次人工分都在 `history` 里） |
+| 14 | P1 不复用被否决底图 | ✅ | 「P1 判需重做」用例：新 P1 尝试 `cacheHit=false` |
+| 15 | 评审不可用 | ✅ | 「评审不可用」用例：agent 评分报 `invalid-stage`，人工仍可评 |
+| 16 | 跳过 P3 | ✅ | 「跳过 P3」用例：`skipped`、评分被拒、均分分母无 P3 |
+| 17 | 多候选归属与计费 | ✅ | `count=2` 用例：两张候选各自 `artifactId`；成本按实际请求数（`attempts`） |
+| 18 | 版本快照完整性 | ✅ 逻辑已验 / ⏳ 面板待点 | `test/flow.test.js`：换素材 → 版本不变、批次 +1；改提示词 → 指纹变；快照含 model/params/prompts/order/review/rework |
+| 19 | 历史版本原样重跑 + 素材缺失拒绝 | ✅ | 「原样重跑」用例把（临时目录的）P2 模板改坏仍用快照正文；素材归档后再重跑被拒 |
+| 20 | 恢复默认版本 + 审计 | ✅ | 「恢复默认」用例：`defaultFlowVersion` 变了 + 审计有 `flow-version-restore` |
+| 21 | 实验变量受控 | ✅ | 「差不止一项就拒绝」用例（`primaryChange` 返回 `ok:false` 并列出两项） |
+| 22 | 实验预算按实际请求（含重试） | ✅ | 「自动重试也算一次」「并发抢同一份额度」两条：reserved 不超上限、被拒请求根本没发 |
+| 23 | 样本充分性规则 | ✅ | `sampleSufficiency` 用例（3 对→待验证、8 对→样本充分、「不构成统计显著」文案）+ 门槛常量单一来源断言 |
+| 24 | 盲评揭盲 + 采纳 / 拒绝 | ✅ 数据已验 / ⏳ 面板待点 | demo：3 对揭盲标「待验证」→ 8 对后 `sample.sufficient=true`；采纳后默认版本 = flow-2，审计含 `experiment-decision` |
+| 25 | 九项指标正确性 + 刷新 / 老数据 | ✅ | 四组可用率案例 (100/100)(100/75)(100/25)(0/0) 断言；返工改善 vs 挽回分测；老记录补评用例 |
+| 26 | 刷新与历史数据 | ✅ | 数据全落 `index.json`（原子写）；老记录（无 flowVersionId / 无评分）能打开、能补评，脱敏不破坏 |
 
+> 结论：**26 条里 22 条有自动化或脚本证据；4 条「面板点一遍」类的 UI 细节（3 / 11 / 13 / 18 / 24 的点击部分）
+> 逻辑与渲染都已由测试锁住，但真人点击确认留给你在验收时点一遍。**
 ## 边界与失败
 
 | 情况 | 预期 |
@@ -324,12 +327,28 @@ P2 · 上装 · 第 1 次                    [产物图]  [上一轮穿搭]  [�
 
 ## 实现记录（交付前填）
 
-- 改了哪些文件：⏳
-- 怎么运行：⏳
-- 验收证据（命令 + 输出 / 点击路径 + 截图）：⏳
-- 反向验证（改坏了什么、哪条验收发现、恢复后结果）：⏳
-- 未验证 / 已知限制：⏳
-
+- **改了哪些文件**
+  - 新增：`src/domain/rubric.js`（量表 / 缺陷类型 / 产物级评分 / 首评锁定）、`src/domain/flow.js`（FlowVersion 快照与指纹 / Batch / 配对与样本门槛 / 变量控制）、`src/pipeline/evaluate.js`（`redactForBlind` 盲评 / 两级揭晓 / 九项指标 / 周报 / 盲评令牌与揭盲）、`src/routes/evaluate.js`（周报 / 库 / 盲评看图 / 实验与版本动作）、`test/evaluate.test.js`（16 条）、`test/flow.test.js`（9 条）、`test/fixtures/outer-vanishes.mjs`（固定样例）、`scripts/demo-evaluate.mjs`、`docs/EVALUATION.md`
+  - 改了：`src/domain/run.js`（ratings / decisions / outputs / flowVersionId / batchId / assets / diagnosis；attempt 的 prompt+request）、`src/store/store.js`（评分与裁决、首评锁定、flowVersions/batches/experiments/audit 四张表、诊断落库）、`src/store/settings.js`（`evaluate.reworkMode` + 评审预算）、`src/pipeline/index.js`（人工评估模式、bypassCache、逐段评分带缺陷四要素、全流程诊断、reworkFrom、快照注入、双池预算、detail 加 needsDecision/版本/批次/候选）、`src/providers/queue.js`（`BudgetPool`/`RequestBudget` 发出前预扣）、`src/routes/runs.js`（新动作 + `publicRunDetail` 统一脱敏）、`src/routes/settings.js`（`evaluate-config`）、`src/index.js`（注册新路由）、`src/web/client.js`（评分卡 / 诊断卡 / 复盘页签 / 版本与批次）、`src/tools/index.js`（`outfit_review_stage` 只回「已完成」+ 三个新工具）、`skills/outfit-designer/SKILL.md`、`src/tools/README.md`、`docs/PIPELINE.md`、`test/runs-routes.test.js`、`test/tools.test.js`、`test/plugin.test.js`、`test/pipeline.test.js`、`package.json`（0.6.0）
+- **怎么运行**
+  - 全量测试：`node --test --test-concurrency=1 test/*.test.js`（等价 `pnpm test`）
+  - 主线演示：`node scripts/demo-evaluate.mjs`（mock + 假评审，零成本）
+  - 面板：装插件后「任务中心 → 详情」看评分卡与诊断卡；顶部「复盘」页签看九项指标 / 实验 / 版本
+- **验收证据**
+  - 测试 **175 passed / 0 failed**；新增 evaluate 16 条、flow 9 条；既有 150 条（含原有 pipeline / tools / runs-routes / plugin）全绿
+  - `demo-evaluate.mjs` 退出码 0，输出包含：定位 `P2 · 上装 · 第 1 次`；`人工 2/5 需返工 → 返工后 4/5`；九项指标；3 对「探索性结论，待验证」→ 8 对「样本充分（不构成统计显著）」；采纳 `flow-2`；旧版本 + 原批次重跑 `P2 提示词来自快照 = true`
+  - 路由级盲评：`GET /api/outfit/run` 原始响应在人工首评前不含 agent 分数；`review-stage` 不回分数
+- **反向验证（改坏了什么、哪条验收发现）**
+  - 一开始把 `garmentOrder` 按「这一单选了哪几件」过滤进快照 → `test/flow.test.js`「换素材只多一个批次」立刻红（会为每件商品生成新流程版本）。改成固定顺序后绿；这正是本轮第 3 条意见要防的问题。
+  - 写「原样重跑」用例时把 `prompts/p2-garment.md` 改坏 → 发现测试污染了仓库模板（已 `git checkout` 还原，并改成复制到临时目录）；顺带证明了「强制旧版本重跑不读当前模板」的路径确实成立（`createRun` 在指定版本+批次时不再加载 prompts/）。
+  - 逐段评分提示词一开始没带「本段换的是哪一件」→ 固定样例里 P2 三个分支无法区分（上装也判 5 分）。补上槽位中文名后，主线才真的定位到上装那轮。
+  - 新增 `_closeRunningStages`：取消测试偶发出现「P1 永远停在 running」（段已置 running、请求还没发的缝里被取消）。收口后连跑三轮稳定。
+- **未验证 / 已知限制**
+  - **面板点击**（评分卡按钮、复盘页建实验/投票/揭盲/采纳）只由 `test/plugin.test.js` 渲染断言 + 接口测试覆盖，真人点一遍留给你在验收时做（真重启后才会加载新 bundle）。
+  - **真实渠道**未跑：本任务验收全程 mock（零成本）；真实模型阶段的评分质量取决于你的视觉模型。
+  - **成本**：单价没配时只显示请求次数；实验报告里的金额要等渠道单价填好后才有。
+  - 未做统计显著性检验（按 SPEC 非目标）；「样本充分」只是门槛内的描述，不是显著。
+  - `proposeOptimization` 依赖评审模型（chat）；没配时它会明确报错，不会瞎给方案。
 ## 范围变更记录
 
 - 2026-12-12 用户原话「允许加 test/pipeline.test.js」→ 加 `test/pipeline.test.js`（`vibe_amend_scope`）

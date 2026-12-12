@@ -255,7 +255,9 @@ export class RunPipeline {
     const count = forcedFlow === null ? (input?.count ?? 1) : forcedFlow.snapshot.params.count
     assertOutfit(Number.isInteger(count) && count >= 1 && count <= MAX_CANDIDATES, 'invalid-run', `候选张数必须是 1–${MAX_CANDIDATES} 的整数，收到 ${input?.count}`, { field: 'count' })
 
-    const prompts = await this.prompts()
+    const hasForcedBatch = typeof input?.batchId === 'string' && input.batchId !== ''
+    // 原样重跑（旧版本 + 旧批次）不需要读当前 prompts/：连模板文件被改坏也不影响历史重跑。
+    const prompts = forcedFlow === null || !hasForcedBatch ? await this.prompts() : {}
     const recipe = await this.store.addRecipe({
       id: this.newId('recipe'),
       slots: resolvedSlots,
@@ -348,7 +350,9 @@ export class RunPipeline {
       model: input.model,
       params: { aspect: input.recipe.aspect, count: input.recipe.count, styleHint: input.recipe.styleHint },
       prompts: input.prompts,
-      garmentOrder: GARMENT_ORDER.filter((slot) => input.resolvedSlots[slot] !== undefined),
+      // 顺序是**流程**的属性，与这一单选了哪几件无关；否则多加一件商品就会「变成新流程」，
+      // 「同一流程跨 100 件商品」就统计不出来了（本任务 F5 的硬约束）。
+      garmentOrder: [...GARMENT_ORDER],
       review: { model: reviewConfig.model, template: input.prompts?.P4?.body ?? '', thresholds: { ...REVIEW_THRESHOLDS } },
       rework: { mode: evaluate.reworkMode, limit: REWORK_LIMIT, bypassCacheOnReject: true },
     })
@@ -655,6 +659,7 @@ export class RunPipeline {
     const refs = await this.#refsOf([{ path: target.path }, ...inputs])
     const body = [
       `第一张是本阶段产物；后面依次是参照图：${rubric.refLabels.join('、')}。`,
+      stage.stage === 'P2' ? `本段换的是：${SLOT_LABELS[stage.slot] ?? stage.slot}（只评这一件，同时看已有衣物与人物有没有被改）。` : '',
       `本阶段只看：${rubric.focus}。判据：${rubric.criteria}`,
       `按 1–5 打分：${SCORE_SCALE.map((item) => `${item.score}=${item.label}（${item.meaning}）`).join('；')}。`,
       '另外给出缺陷定位（四要素缺一不可，判不准把 confidence 写 uncertain，但四个字段仍要填）：',

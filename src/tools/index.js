@@ -15,6 +15,8 @@ import { join } from 'node:path'
 import { MOCK_CHANNEL_ID, findModel } from '../domain/channel.js'
 import { ASPECTS } from '../domain/recipe.js'
 import { MAX_CANDIDATES, RUNS_DIR, REWORK_LIMIT, SLOT_LABELS } from '../pipeline/index.js'
+import { redactForBlind, weeklyReport } from '../pipeline/evaluate.js'
+import { mondayOf } from '../routes/evaluate.js'
 import { resolveSlots, slotText } from './resolve.js'
 
 /** 默认比例（架构 §4：竖构图最适合穿搭图）。 */
@@ -35,7 +37,19 @@ export const TOOL_NAMES = Object.freeze([
   'outfit_rerun_stage',
   'outfit_archive',
   'outfit_review_stage',
+  'outfit_diagnose_run',
+  'outfit_weekly_review',
+  'outfit_propose_experiment',
 ])
+
+/**
+ * 百分比文案（没有样本写「—」，不写成 0%）。
+ * @param {number|null|undefined} value
+ * @returns {string}
+ */
+export function pctText(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? `${Math.round(value * 100)}%` : '—'
+}
 
 /**
  * 取默认渠道与模型：优先「启用中、有密钥的真实渠道里第一个能做换装的模型」，
@@ -176,6 +190,10 @@ export function describeRun(detail, dataDir) {
   for (const stage of detail.history ?? []) {
     if (stage.status !== 'succeeded' || !stage.outputPath) continue
     lines.push([stage.stage, stage.slot, '第' + stage.attemptNo + '次', 'stageId=' + stage.id].filter(Boolean).join(' · '))
+    const artifactPaths = Array.isArray(stage.outputs) && stage.outputs.length > 0
+      ? stage.outputs
+      : stage.outputPath === null || stage.outputPath === undefined ? [] : [stage.outputPath]
+    if (artifactPaths.length > 1) lines.push('  候选：' + artifactPaths.map((_, index) => `${stage.id}#${index + 1}`).join(' / '))
     for (const rating of stage.ratings ?? []) {
       lines.push('  ' + (rating.source === 'agent' ? 'Agent' : '人工') + ' ' + rating.score + '/5 ' + rating.note)
     }
@@ -552,7 +570,7 @@ export function createOutfitTools(deps) {
       } catch (error) {
         return { ok: false, runId, status: '', done: false, candidateCount: 0, text: humanError(error) }
       }
-      const described = describeRun(detail, dataDir)
+      const described = describeRun(redactForBlind(detail), dataDir)
       return {
         ok: true,
         runId,
@@ -566,19 +584,149 @@ export function createOutfitTools(deps) {
 
   const reviewStage = {
     name: 'outfit_review_stage',
-    description: '用已配置的视觉评审模型对一次阶段产物评 1 至 5 分并保存依据。stageId 从 outfit_get_run 获取。',
+    description: '用已配置的视觉评审模型对一次阶段产物评 1 至 5 分并记录缺陷定位（类型 / 首次出现阶段 / 依据 / 返工建议）。stageId 与 artifactId 从 outfit_get_run 获取；返回值只说「评分已完成」，分数不会回给你（盲评）。',
     parameters: {
       runId: { type: 'string', required: true, description: '生成记录 id' },
       stageId: { type: 'string', required: true, description: '具体一次阶段尝试的 id' },
+      artifactId: { type: 'string', description: '要评的候选产物 id（多候选时必填，从 outfit_get_run 的 artifacts 拿）' },
     },
     outputSchema: { type: 'object', additionalProperties: false, properties: {
-      ok: { type: 'boolean', required: true }, text: { type: 'string', required: true },
+      ok: { type: 'boolean', required: true }, rated: { type: 'boolean', required: true }, text: { type: 'string', required: true },
     } },
-    blank: { ok: false, text: '' },
+    blank: { ok: false, rated: false, text: '' },
     async run(args) {
       const pipeline = await getPipeline()
-      const rating = await pipeline.rateStage(args.runId, args.stageId, { source: 'agent' })
-      return { ok: true, text: 'Agent 评分 ' + rating.score + '/5 · ' + rating.note }
+      // 盲评：agent 自己也不该看到结论，否则它会拿着分数去猜人工会怎么评。
+      await pipeline.rateStage(args.runId, args.stageId, { source: 'agent', artifactId: args.artifactId })
+      return { ok: true, rated: true, text: '评分已完成；人工提交自己的评分后才揭晓两方结论（盲评）。' }
+    },
+  }
+
+  const diagnoseRun = {
+    name: 'outfit_diagnose_run',
+    description: '全流程诊断：按顺序看完 P1→每件换装→P3 的产物，找出缺陷「第一次出现」的段与依据（判不准就说无法确定）。诊断结论同样受盲评约束：相关段全部人工首评并裁决后才揭晓。',
+    parameters: { runId: { type: 'string', required: true, description: '生成记录 id' } },
+    outputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        ok: { type: 'boolean', required: true },
+        revealed: { type: 'boolean', required: true },
+        pendingStages: { type: 'array', items: { type: 'string' } },
+        text: { type: 'string', required: true },
+      },
+    },
+    blank: { ok: false, revealed: false, pendingStages: [], text: '' },
+    async run(args) {
+      const pipeline = await getPipeline()
+      const diagnosis = await pipeline.diagnose(args.runId)
+      const safe = redactForBlind(pipeline.detail(args.runId))
+      const pending = safe.pendingDiagnosisStages ?? []
+      if (pending.length > 0) {
+        return {
+          ok: true,
+          revealed: false,
+          pendingStages: pending,
+          text: `诊断已完成；还要先人工裁决这些段才能看结论：${pending.join('、')}。`,
+        }
+      }
+      const shown = safe.diagnosis ?? diagnosis
+      return {
+        ok: true,
+        revealed: true,
+        pendingStages: [],
+        text: [
+          `缺陷：${shown.defectTypeLabel ?? shown.defectType}`,
+          `首次出现：${shown.defectStage}`,
+          `证据：${shown.evidence || '（模型没给）'}`,
+          `可能原因：${shown.likelyCause || '（未给出）'}`,
+          `返工建议：${shown.reworkSuggestion || '（未给出）'}`,
+          shown.confidence === 'uncertain' ? '（模型自己标了「不确定」，定位请以人工判断为准）' : '',
+        ].filter((line) => line !== '').join('\n'),
+      }
+    },
+  }
+
+  const weeklyReview = {
+    name: 'outfit_weekly_review',
+    description: '读本周的九项指标与高频问题（只读，不产生任何调用）。样本不够时会明说「探索性结论，待验证」。',
+    parameters: {},
+    outputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        ok: { type: 'boolean', required: true },
+        since: { type: 'string', required: true },
+        sufficient: { type: 'boolean', required: true },
+        text: { type: 'string', required: true },
+      },
+    },
+    blank: { ok: false, since: '', sufficient: false, text: '' },
+    async run() {
+      const store = await getStore()
+      const since = mondayOf(new Date())
+      const report = weeklyReport({
+        runs: store.listRuns({}),
+        stageRuns: Object.values(store.index.stageRuns ?? {}),
+        experiments: store.listExperiments(),
+        since,
+        cost: null,
+      })
+      const metrics = report.metrics
+      return {
+        ok: true,
+        since,
+        sufficient: metrics.setUsable.rated >= 8,
+        text: [
+          `本周（自 ${since}）：${report.runs} 套 · 已评估 ${metrics.setUsable.rated} 套 · 整套可用 ${metrics.setUsable.usable}`,
+          `各阶段人工均分：${Object.entries(metrics.stageAvg).map(([key, value]) => `${key} ${value.avg === null ? '—' : value.avg.toFixed(1)}`).join(' · ') || '（还没有人工评分）'}`,
+          `人机一致 ${pctText(metrics.agreement.rate)} · 定位一致 ${pctText(metrics.defectAgreement.rate)} · 候选可用 ${pctText(metrics.artifactUsable.rate)}`,
+          `返工改善 ${pctText(metrics.reworkImprove.rate)} · 返工挽回 ${pctText(metrics.reworkRecover.rate)}`,
+          `高频问题：${report.problems.map((item) => `${item.stage}${item.slot === null ? '' : `·${item.slot}`} ${item.defectType} ×${item.count}`).join('；') || '（本周没有）'}`,
+          report.note,
+        ].join('\n'),
+      }
+    },
+  }
+
+  const proposeExperiment = {
+    name: 'outfit_propose_experiment',
+    description: '根据历史评分与高频问题提出一个「只改一处」的优化方案草稿。只写草稿，不建实验、不花钱；人工确认后才建对照实验。',
+    parameters: {},
+    outputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        ok: { type: 'boolean', required: true },
+        field: { type: 'string', required: true },
+        text: { type: 'string', required: true },
+      },
+    },
+    blank: { ok: false, field: '', text: '' },
+    async run() {
+      const store = await getStore()
+      const pipeline = await getPipeline()
+      const since = mondayOf(new Date())
+      const report = weeklyReport({
+        runs: store.listRuns({}),
+        stageRuns: Object.values(store.index.stageRuns ?? {}),
+        experiments: store.listExperiments(),
+        since,
+        cost: null,
+      })
+      const proposal = await pipeline.proposeOptimization(report)
+      return {
+        ok: true,
+        field: proposal.field,
+        text: [
+          `问题：${proposal.problem}`,
+          `假设：${proposal.hypothesis}`,
+          `唯一主变化项：${proposal.field} → ${proposal.change}`,
+          `目标指标：${proposal.targetMetric}`,
+          `建议配对：${proposal.reps} 对；预算：生图 ${proposal.budgetRequests.image ?? '—'} 次 / 评审 ${proposal.budgetRequests.review ?? '—'} 次`,
+          '这只是草稿：采纳为实验要由人点（面板「复盘 → 采纳为实验」）。',
+        ].join('\n'),
+      }
     },
   }
 
@@ -672,7 +820,7 @@ export function createOutfitTools(deps) {
     },
   }
 
-  return [listAssets, resolveTool, createRun, getRun, rerunStage, archive, reviewStage]
+  return [listAssets, resolveTool, createRun, getRun, rerunStage, archive, reviewStage, diagnoseRun, weeklyReview, proposeExperiment]
 }
 
 /**

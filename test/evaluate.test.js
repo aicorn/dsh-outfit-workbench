@@ -1,0 +1,351 @@
+/**
+ * 阶段 A/B 的评估链路测试：逐段评分 / 两级揭晓 / 定向返工 / 九项指标 / 配对盲评。
+ *
+ * 主线用固定样例「外套起初正确、加上装后消失」（`fixtures/outer-vanishes.mjs`）：
+ * mock 出图 + 假评审模型，零成本、可复现。
+ */
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import test from 'node:test'
+import { createWorld, PROMPTS_DIR } from './fixtures/outer-vanishes.mjs'
+import {
+  artifactsOf,
+  blindOrder,
+  createExperimentRecord,
+  metricsOf,
+  pendingDiagnosisStages,
+  redactForBlind,
+  revealExperiment,
+  weeklyReport,
+} from '../src/pipeline/evaluate.js'
+import { sampleSufficiency, SAMPLE_RULES, primaryChange, changedFields } from '../src/domain/flow.js'
+import { isUsable } from '../src/domain/rubric.js'
+
+/**
+ * 给某一段的某个候选打人工分 + 裁决。
+ * @param {any} world
+ * @param {string} runId
+ * @param {any} stage
+ * @param {{ score: number, verdict: 'usable'|'rework', artifactIndex?: number, defectType?: string, defectStage?: string }} input
+ * @returns {Promise<any>}
+ */
+async function rateAndDecide(world, runId, stage, input) {
+  const artifact = world.pipeline.artifactsOf(stage)[(input.artifactIndex ?? 1) - 1]
+  const finding = input.verdict === 'rework'
+    ? { defectType: input.defectType ?? 'garment_gone', defectStage: input.defectStage ?? 'P2', evidence: '外套没了', reworkSuggestion: '从这一轮返工' }
+    : { defectType: 'none', defectStage: 'unknown', evidence: '没问题', reworkSuggestion: '不需要' }
+  await world.pipeline.rateStage(runId, stage.id, {
+    source: 'human',
+    score: input.score,
+    note: '人工判断',
+    artifactId: artifact.artifactId,
+    finding,
+  })
+  return world.pipeline.verdict(runId, stage.id, {
+    artifactId: artifact.artifactId,
+    verdict: input.verdict,
+    finding,
+    note: '人工裁决',
+  })
+}
+
+test('主线：外套起初正确、加上装后消失 → 定位 P2 上装第 1 次，返工前后分数与裁决都在', async () => {
+  const world = await createWorld()
+  try {
+    const { run, detail } = await world.runOnce({ withEnv: true })
+    assert.equal(run.status, 'succeeded')
+    // 默认人工评估模式：P4 判 fail 也不自动返工（记录仍是 succeeded，标待裁决）。
+    assert.equal(detail.needsDecision, true, 'P4 判 fail 且没人裁决 → 待裁决')
+    assert.equal(detail.history.filter((item) => item.stage === 'P1').length, 1, '不自动返工就不会多出 P1 轮次')
+
+    const p2Top = detail.history.find((stage) => stage.stage === 'P2' && stage.slot === 'product.top')
+    const p2Outer = detail.history.find((stage) => stage.stage === 'P2' && stage.slot === 'product.outer')
+    // Agent 逐段评分（只回「已完成」，分数不吐给调用方）
+    const rated = await world.pipeline.rateStage(run.id, p2Top.id, { source: 'agent' })
+    assert.equal(rated.score, 2, '样例里上装这一轮判 2 分（外套被吃掉）')
+    assert.equal(rated.finding.defectType, 'garment_gone')
+    assert.equal(rated.finding.defectStage, 'P2')
+
+    // 诊断：先跑（此时还没人工裁决）→ 出口只给「还差哪几段」
+    await world.pipeline.diagnose(run.id)
+    const safeEarly = redactForBlind(world.pipeline.detail(run.id))
+    assert.ok(safeEarly.pendingDiagnosisStages.length > 0, '还没裁决完，诊断不能揭晓')
+    assert.equal(safeEarly.diagnosis.defectStage, null, '揭晓前诊断里没有定位')
+    assert.equal(safeEarly.diagnosis.evidence, '')
+
+    // 人工逐段首评 + 裁决（评完 P1 / 两个 P2 / P3）
+    const p1 = detail.history.find((stage) => stage.stage === 'P1')
+    const p3 = detail.history.find((stage) => stage.stage === 'P3')
+    await rateAndDecide(world, run.id, p1, { score: 4, verdict: 'usable' })
+    await rateAndDecide(world, run.id, p2Outer, { score: 5, verdict: 'usable' })
+    await rateAndDecide(world, run.id, p2Top, { score: 2, verdict: 'rework', defectStage: 'P2' })
+    await rateAndDecide(world, run.id, p3, { score: 4, verdict: 'usable' })
+
+    const safeLate = redactForBlind(world.pipeline.detail(run.id))
+    assert.deepEqual(safeLate.pendingDiagnosisStages, [], '全部裁决完 → 诊断揭晓')
+    assert.equal(safeLate.diagnosis.defectStage, 'P2')
+    assert.match(safeLate.diagnosis.evidence, /外套/)
+
+    // 定向返工：只从 P2 上装起重算，其余段不重跑
+    const before = world.pipeline.detail(run.id)
+    const beforeP1 = before.history.filter((item) => item.stage === 'P1').length
+    const beforeOuter = before.history.filter((item) => item.stage === 'P2' && item.slot === 'product.outer').length
+    await world.pipeline.reworkFrom(run.id, { stage: 'P2', slot: 'product.top' })
+    await world.pipeline.whenSettled(run.id)
+    const after = world.pipeline.detail(run.id)
+    assert.equal(after.history.filter((item) => item.stage === 'P1').length, beforeP1, 'P1 复用，不重跑')
+    assert.equal(after.history.filter((item) => item.stage === 'P2' && item.slot === 'product.outer').length, beforeOuter, '外套复用，不重跑')
+    const topRuns = after.history.filter((item) => item.stage === 'P2' && item.slot === 'product.top')
+    assert.equal(topRuns.length, 2, '上装新增第 2 次尝试')
+    // 返工前那次的人工 2 分与裁决仍在（历史不被覆盖）
+    const firstTop = topRuns.find((item) => item.attemptNo === 1)
+    assert.equal(firstTop.ratings.filter((item) => item.source === 'human')[0].score, 2)
+    assert.equal(firstTop.decisions[0].verdict, 'rework')
+    // 返工后那次也有产物，且没有继承旧的评分
+    const secondTop = topRuns.find((item) => item.attemptNo === 2)
+    assert.ok(secondTop.outputPath, '返工后要有新产物')
+    assert.equal((secondTop.ratings ?? []).length, 0, '新尝试不继承旧分数')
+  } finally {
+    await world.close()
+  }
+})
+
+test('盲评：人工首评前，详情 / 列表摘要 / 工具文本都拿不到 agent 结论', async () => {
+  const world = await createWorld({ scenario: 'all-good' })
+  try {
+    const { run, detail } = await world.runOnce()
+    const p1 = detail.history.find((stage) => stage.stage === 'P1')
+    await world.pipeline.rateStage(run.id, p1.id, { source: 'agent' })
+
+    const safe = redactForBlind(world.pipeline.detail(run.id))
+    const safeP1 = safe.history.find((stage) => stage.id === p1.id)
+    assert.equal(safeP1.ratings.filter((item) => item.source === 'agent').length, 0, '未揭晓：agent 项被移除')
+    assert.equal(safeP1.agentRated, true, '但会告诉你「已经评过」')
+    assert.equal(safe.review, undefined)
+
+    // 人工首评提交后：只揭晓这一张
+    await world.pipeline.rateStage(run.id, p1.id, { source: 'human', score: 4, note: '还行' })
+    const revealed = redactForBlind(world.pipeline.detail(run.id)).history.find((stage) => stage.id === p1.id)
+    assert.equal(revealed.ratings.filter((item) => item.source === 'agent').length, 1, '首评后揭晓该候选')
+  } finally {
+    await world.close()
+  }
+})
+
+test('按候选独立揭晓：count=2 只评第 1 张，第 2 张仍是盲的', async () => {
+  const world = await createWorld({ scenario: 'all-good' })
+  try {
+    const { run, detail } = await world.runOnce({ count: 2, withEnv: true })
+    const p3 = detail.history.find((stage) => stage.stage === 'P3')
+    const artifacts = world.pipeline.artifactsOf(p3)
+    assert.equal(artifacts.length, 2, '两件候选都要记在段上')
+    await world.pipeline.rateStage(run.id, p3.id, { source: 'agent', artifactId: artifacts[0].artifactId })
+    await world.pipeline.rateStage(run.id, p3.id, { source: 'human', score: 4, artifactId: artifacts[0].artifactId })
+    const safe = redactForBlind(world.pipeline.detail(run.id)).history.find((stage) => stage.id === p3.id)
+    const first = safe.ratings.filter((item) => item.artifactId === artifacts[0].artifactId)
+    const second = safe.ratings.filter((item) => item.artifactId === artifacts[1].artifactId)
+    assert.equal(first.filter((item) => item.source === 'agent').length, 1, '第 1 张揭晓')
+    assert.equal(second.filter((item) => item.source === 'agent').length, 0, '第 2 张仍隐藏')
+    assert.deepEqual(safe.revealedArtifacts, [artifacts[0].artifactId])
+    // 段内不是全部揭晓 → 段级摘要（P4 结论）也不给
+    assert.equal(safe.review?.verdict ?? null, null)
+  } finally {
+    await world.close()
+  }
+})
+
+test('首评锁定：同一候选改分只追加，一致率仍用首评', async () => {
+  const world = await createWorld({ scenario: 'all-good' })
+  try {
+    const { run, detail } = await world.runOnce()
+    const p1 = detail.history.find((stage) => stage.stage === 'P1')
+    await world.pipeline.rateStage(run.id, p1.id, { source: 'agent' })
+    await world.pipeline.rateStage(run.id, p1.id, { source: 'human', score: 2, note: '第一次' })
+    await world.pipeline.rateStage(run.id, p1.id, { source: 'human', score: 5, note: '改主意' })
+    const stage = world.pipeline.detail(run.id).history.find((item) => item.id === p1.id)
+    const human = stage.ratings.filter((item) => item.source === 'human')
+    assert.equal(human.length, 2, '改分是追加，不覆盖')
+    assert.equal(human[0].firstHuman, true, '第一条是首评')
+    assert.equal(human[1].firstHuman, false)
+    const metrics = metricsOf({ stageRuns: [stage], runs: [run] })
+    assert.equal(metrics.agreement.comparable, 1)
+    assert.equal(metrics.agreement.agree, 0, '首评 2 分 vs agent 4 分 = 不一致（改分不影响）')
+  } finally {
+    await world.close()
+  }
+})
+
+test('P1 被判重做：返工不复用被否决底图（cacheHit=false）', async () => {
+  const world = await createWorld({ scenario: 'all-good' })
+  try {
+    const { run, detail } = await world.runOnce()
+    const p1 = detail.history.find((stage) => stage.stage === 'P1')
+    await rateAndDecide(world, run.id, p1, { score: 2, verdict: 'rework', defectType: 'face_mismatch', defectStage: 'P1' })
+    await world.pipeline.reworkFrom(run.id, { stage: 'P1' })
+    await world.pipeline.whenSettled(run.id)
+    const p1Runs = world.pipeline.detail(run.id).history.filter((item) => item.stage === 'P1')
+    assert.equal(p1Runs.length, 2)
+    assert.equal(p1Runs[1].cacheHit, false, '被否决的底图不许复用')
+  } finally {
+    await world.close()
+  }
+})
+
+test('评审不可用：agent 评分报错，人工仍可评', async () => {
+  const world = await createWorld({ scenario: 'all-good' })
+  try {
+    const { run, detail } = await world.runOnce()
+    const p1 = detail.history.find((stage) => stage.stage === 'P1')
+    await world.settings.setReview({ enabled: false })
+    await assert.rejects(
+      () => world.pipeline.rateStage(run.id, p1.id, { source: 'agent' }),
+      (error) => error.code === 'invalid-stage' && /评审模型/.test(error.message),
+    )
+    const rating = await world.pipeline.rateStage(run.id, p1.id, { source: 'human', score: 4 })
+    assert.equal(rating.score, 4)
+  } finally {
+    await world.close()
+  }
+})
+
+test('跳过 P3：不选环境图 → skipped、无评分入口、不进分母', async () => {
+  const world = await createWorld({ scenario: 'all-good' })
+  try {
+    const { run, detail } = await world.runOnce()
+    const p3 = detail.history.find((stage) => stage.stage === 'P3')
+    assert.equal(p3.status, 'skipped')
+    await assert.rejects(
+      () => world.pipeline.rateStage(run.id, p3.id, { source: 'human', score: 4 }),
+      (error) => error.code === 'invalid-stage',
+    )
+    const metrics = metricsOf({ stageRuns: detail.history, runs: [run] })
+    assert.equal(metrics.stageAvg.P3, undefined, '跳过段不进均分分母')
+  } finally {
+    await world.close()
+  }
+})
+
+test('九项指标：整套可用率与候选可用率按四组案例算对', async () => {
+  /** @param {number} usableCount */
+  const fakeRun = (id) => ({ id, outputs: ['a', 'b', 'c', 'd'] })
+  /**
+   * @param {number} usable 可用张数
+   * @param {string} id
+   * @returns {any[]}
+   */
+  const stageFor = (usable, id) => [{
+    id: `${id}-stage`,
+    runId: id,
+    stage: 'P3',
+    slot: null,
+    status: 'succeeded',
+    attemptNo: 1,
+    outputPath: 'a',
+    outputs: ['runs/a.png', 'runs/b.png', 'runs/c.png', 'runs/d.png'],
+    ratings: [1, 2, 3, 4].map((index) => ({
+      source: 'human', firstHuman: true, artifactId: `${id}-stage#${index}`, score: index <= usable ? 4 : 2,
+    })),
+    decisions: [1, 2, 3, 4].map((index) => ({
+      artifactId: `${id}-stage#${index}`, verdict: index <= usable ? 'usable' : 'rework', finding: { defectType: 'none', defectStage: 'unknown' },
+    })),
+  }]
+  const cases = [[4, 100, 100], [3, 100, 75], [1, 100, 25], [0, 0, 0]]
+  for (const [usable, setRate, artifactRate] of cases) {
+    const run = fakeRun(`run-${usable}`)
+    const metrics = metricsOf({ stageRuns: stageFor(usable, run.id), runs: [run] })
+    assert.equal(Math.round(metrics.setUsable.rate * 100), setRate, `${usable} 张可用 → 整套 ${setRate}%`)
+    assert.equal(Math.round(metrics.artifactUsable.rate * 100), artifactRate, `${usable} 张可用 → 候选 ${artifactRate}%`)
+  }
+})
+
+test('九项指标：返工改善率与挽回率是两件事', async () => {
+  // 三个段各返工一次：2→3（改善但不可用）、1→5（挽回）、3→2（变差）
+  /** @param {string} id @param {[number, number]} pair @param {[string, string]} verdicts */
+  const segment = (id, [before, after], [v1, v2], slot) => [
+    { id: `${id}-1`, runId: 'run-x', stage: 'P2', slot, status: 'succeeded', attemptNo: 1, outputPath: 'a', outputs: ['a'], ratings: [{ source: 'human', firstHuman: true, artifactId: `${id}-1#1`, score: before }], decisions: [{ artifactId: `${id}-1#1`, verdict: v1, finding: { defectType: 'garment_gone', defectStage: 'P2' } }] },
+    { id: `${id}-2`, runId: 'run-x', stage: 'P2', slot, status: 'succeeded', attemptNo: 2, outputPath: 'b', outputs: ['b'], ratings: [{ source: 'human', firstHuman: true, artifactId: `${id}-2#1`, score: after }], decisions: [{ artifactId: `${id}-2#1`, verdict: v2, finding: { defectType: 'none', defectStage: 'unknown' } }] },
+  ]
+  const stageRuns = [
+    ...segment('a', [2, 3], ['rework', 'usable'], 'product.top'),
+    ...segment('b', [1, 5], ['rework', 'usable'], 'product.bottom'),
+    ...segment('c', [3, 2], ['rework', 'rework'], 'product.outer'),
+  ]
+  const metrics = metricsOf({ stageRuns, runs: [{ id: 'run-x' }] })
+  assert.equal(metrics.reworkImprove.improved, 2, 'a、b 两次分数提高')
+  assert.equal(metrics.reworkImprove.rate, 2 / 3)
+  assert.equal(metrics.reworkRecover.recovered, 1, '只有 b 从不可用变成可用（a 的 3 分仍不可用）')
+  assert.equal(metrics.reworkRecover.rate, 1 / 3)
+  assert.equal(isUsable({ score: 3, verdict: 'usable' }), false, '3 分不算可用（定义只有一处）')
+})
+
+test('样本充分性：3 套只是探索，8 套且 8 对才算充分；文案不称显著', () => {
+  assert.equal(SAMPLE_RULES.minPairs, 8)
+  const explore = sampleSufficiency({ setsA: 3, setsB: 3, judgedPairs: 3 })
+  assert.equal(explore.sufficient, false)
+  assert.match(explore.note, /待验证/)
+  const enough = sampleSufficiency({ setsA: 8, setsB: 8, judgedPairs: 8 })
+  assert.equal(enough.sufficient, true)
+  assert.match(enough.note, /样本充分/)
+  assert.match(enough.note, /不构成统计显著/)
+})
+
+test('配对盲评：随机顺序稳定、揭晓前不带身份、揭晓后给胜平负与样本判定', async () => {
+  const experiment = createExperimentRecord({
+    id: 'exp-test',
+    aRuns: [{ id: 'run-a1' }, { id: 'run-a2' }],
+    bRuns: [{ id: 'run-b1' }, { id: 'run-b2' }],
+    batchId: 'batch-1',
+    versionA: 'flow-1',
+    versionB: 'flow-2',
+    hypothesis: '提示词里强调保留已有衣物',
+    primaryChange: 'prompts.P2',
+    targetMetric: '整套可用率',
+    reps: 2,
+    createdAt: '2026-12-12T00:00:00.000Z',
+  })
+  const order1 = blindOrder(experiment)
+  const order2 = blindOrder(experiment)
+  assert.deepEqual(order1, order2, '同一会话刷新后 A/B 位置不变')
+  // 两票都选左边
+  const voted = {
+    ...experiment,
+    votes: [{ index: 1, pick: 'left' }, { index: 2, pick: 'tie' }],
+  }
+  const reveal = revealExperiment(voted)
+  assert.equal(reveal.votes.judged, 2)
+  assert.equal(reveal.votes.tie, 1)
+  assert.equal(reveal.sample.sufficient, false)
+  assert.match(reveal.conclusion, /待验证/)
+})
+
+test('实验变量控制：两个版本差不止一项就拒绝', () => {
+  const base = { model: { channelId: 'c', id: 'm' }, params: { aspect: '3:4', count: 2, styleHint: '' }, prompts: { P1: { body: 'p1', version: 'v1' }, P2: { body: 'p2', version: 'v1' } }, garmentOrder: ['product.outer'], review: { model: 'v', template: 't', thresholds: { faceMatch: 0.7 } }, rework: { mode: 'manual', limit: 2, bypassCacheOnReject: true } }
+  const oneChange = { ...base, prompts: { ...base.prompts, P2: { body: 'p2-new', version: 'v2' } } }
+  assert.deepEqual(changedFields(base, oneChange), ['prompts.P2'])
+  assert.equal(primaryChange(base, oneChange).ok, true)
+  const twoChanges = { ...oneChange, model: { channelId: 'c', id: 'm2' } }
+  const result = primaryChange(base, twoChanges)
+  assert.equal(result.ok, false)
+  assert.match(result.reason, /只允许一个主变化项/)
+})
+
+test('周报：未揭晓候选不进一致率分母，跳过段不进均分', async () => {
+  const world = await createWorld({ scenario: 'all-good' })
+  try {
+    const { run, detail } = await world.runOnce()
+    const p1 = detail.history.find((stage) => stage.stage === 'P1')
+    await world.pipeline.rateStage(run.id, p1.id, { source: 'agent' })
+    const report = weeklyReport({
+      runs: world.store.listRuns({}),
+      stageRuns: Object.values(world.store.index.stageRuns),
+      experiments: [],
+      since: '2000-01-01T00:00:00.000Z',
+      cost: { image: 1, review: 0.2 },
+    })
+    assert.equal(report.metrics.agreement.comparable, 0, '只有 agent 分、没有人工首评 → 不进分母')
+    assert.equal(report.runs, 1)
+  } finally {
+    await world.close()
+  }
+})

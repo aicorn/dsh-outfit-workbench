@@ -614,7 +614,7 @@ test('plugin: apply 注册 agent 工具，且每个都带 output.schema + render
     [...host.TOOL_NAMES],
     '所有工具必须全挂上，名字与 TOOL_NAMES 一致',
   )
-  assert.equal(registered.length, 7)
+  assert.equal(registered.length, 10)
   for (const definition of definitions) {
     // 架构 §13.6 的硬约束：output 必须是 { schema, render }，否则安装直接失败。
     assert.equal(typeof definition.output?.schema, 'object')

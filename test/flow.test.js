@@ -9,7 +9,7 @@ import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { createWorld, PROMPTS_DIR } from './fixtures/outer-vanishes.mjs'
+import { createWorld, PNG, PROMPTS_DIR } from './fixtures/outer-vanishes.mjs'
 import { BudgetPool, GenerationQueue, RequestBudget } from '../src/providers/queue.js'
 import { flowFingerprint, flowSnapshotOf, SAMPLE_RULES } from '../src/domain/flow.js'
 import { openChannels } from '../src/store/channels.js'
@@ -216,5 +216,52 @@ test('预算预扣：并发两条抢同一份额度时不会超发', async () =>
     assert.equal(failed.error.kind, 'budget_exhausted')
   } finally {
     await rm(dir, { recursive: true, force: true })
+  }
+})
+test('历史批次素材被换过：拒绝重跑，且不留孤儿配方 / Run / 配对 / 上游请求', async () => {
+  const world = await createWorld({ scenario: 'all-good' })
+  try {
+    const { run } = await world.runOnce()
+    const flowId = run.flowVersionId
+    const batchId = run.batchId
+    const batch = world.store.getBatch(batchId)
+    const target = batch.assets.find((entry) => entry.slot === 'product.top')
+
+    // 把批次里那张原图的内容改掉（哈希就对不上了）
+    const asset = world.store.getAsset(target.assetId)
+    await writeFile(join(world.store.assetDir(target.assetId), asset.files.original), Buffer.from('not the same bytes'))
+
+    const recipesBefore = Object.keys(world.store.index.recipes).length
+    const runsBefore = world.store.listRuns({ includeArchived: true }).length
+    const startedBefore = world.queue.stats().started
+    const pairsBefore = world.store.listExperiments().reduce((sum, item) => sum + (item.pairs?.length ?? 0), 0)
+
+    await assert.rejects(
+      () => world.pipeline.createRun({
+        slots: { 'person.face': world.slots['person.face'], 'person.pose': world.slots['person.pose'], 'product.outer': world.slots['product.outer'], 'product.top': world.slots['product.top'] },
+        flowVersionId: flowId,
+        batchId,
+      }),
+      (error) => error.code === 'asset-mismatch',
+    )
+    assert.equal(Object.keys(world.store.index.recipes).length, recipesBefore, '不许留下孤儿配方')
+    assert.equal(world.store.listRuns({ includeArchived: true }).length, runsBefore, '不许留下 Run')
+    assert.equal(world.store.listExperiments().reduce((sum, item) => sum + (item.pairs?.length ?? 0), 0), pairsBefore, '不许动实验配对')
+    assert.equal(world.queue.stats().started, startedBefore, '不许发上游请求')
+
+    // 换回原图后可以原样重跑（仍用原流程版本 + 原批次）
+    await writeFile(join(world.store.assetDir(target.assetId), asset.files.original), PNG)
+    const replay = await world.pipeline.createRun({
+      slots: { 'person.face': world.slots['person.face'], 'person.pose': world.slots['person.pose'], 'product.outer': world.slots['product.outer'], 'product.top': world.slots['product.top'] },
+      flowVersionId: flowId,
+      batchId,
+    })
+    assert.equal(replay.run.flowVersionId, flowId)
+    assert.equal(replay.run.batchId, batchId)
+    await world.pipeline.start(replay.run.id)
+    await world.pipeline.whenSettled(replay.run.id)
+    assert.equal(world.store.getRun(replay.run.id).status, 'succeeded')
+  } finally {
+    await world.close()
   }
 })

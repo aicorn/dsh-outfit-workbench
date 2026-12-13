@@ -258,6 +258,10 @@ export class RunPipeline {
     const hasForcedBatch = typeof input?.batchId === 'string' && input.batchId !== ''
     // 原样重跑（旧版本 + 旧批次）不需要读当前 prompts/：连模板文件被改坏也不影响历史重跑。
     const prompts = forcedFlow === null || !hasForcedBatch ? await this.prompts() : {}
+    // **先核素材、再写配方**：历史批次里的原图被换过 / 归档 / 缺失时要立刻拒绝，
+    // 不能在库里留下一条没人用的孤儿配方（复审第 10 轮抓到的残留）。
+    const forcedBatch = forcedFlow !== null && hasForcedBatch ? this.store.getBatch(input.batchId) : null
+    if (forcedBatch !== null) await this.#verifyBatchAssets(forcedBatch)
     const recipe = await this.store.addRecipe({
       id: this.newId('recipe'),
       slots: resolvedSlots,
@@ -280,10 +284,7 @@ export class RunPipeline {
       ({ flowVersion, batch } = await this.#snapshotOf({ channel, model, prompts, recipe, resolvedSlots }))
     } else {
       flowVersion = forcedFlow
-      batch = typeof input?.batchId === 'string' && input.batchId !== ''
-        ? this.store.getBatch(input.batchId)
-        : (await this.#snapshotOf({ channel, model, prompts, recipe, resolvedSlots })).batch
-      await this.#verifyBatchAssets(batch)
+      batch = forcedBatch ?? (await this.#snapshotOf({ channel, model, prompts, recipe, resolvedSlots })).batch
     }
 
     const run = await this.store.addRun({

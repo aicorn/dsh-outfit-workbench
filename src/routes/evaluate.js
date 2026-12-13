@@ -9,6 +9,7 @@
  * 一条规矩：**实验在揭晓前不返回任何能认出身份的东西**（Run ID、版本号、模型、时间、模板）。
  */
 import { readFile, stat } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import {
   RequestError,
@@ -27,6 +28,7 @@ import { primaryChange } from '../domain/flow.js'
 import {
   blindOrder,
   blindToken,
+  newBlindOrder,
   createExperimentRecord,
   normalizePick,
   redactForBlind,
@@ -43,6 +45,7 @@ export const BLIND_FILE_PATH = '/api/outfit/blind-file'
 /** 允许的动作。 */
 export const EVALUATE_ACTIONS = Object.freeze([
   'experiment.create',
+  'experiment.append',
   'experiment.vote',
   'experiment.reveal',
   'experiment.decide',
@@ -59,11 +62,12 @@ export const EVALUATE_ACTIONS = Object.freeze([
  * @returns {any}
  */
 export function publicExperiment(experiment, runs, options = {}) {
-  const revealed = options.revealed === true
+  const revealed = options.revealed === true && allPairsReviewed(experiment, runs)
+  const revealedPairs = new Set(experiment.revealedPairs ?? [])
   const order = blindOrder(experiment)
   const runById = new Map((runs ?? []).map((run) => [run.id, run]))
   const pairs = (experiment.pairs ?? []).map((pair) => {
-    const sides = /** @type {const} */ (['a', 'b'])
+    const pairRevealed = revealedPairs.has(pair.index) || (revealed && experiment.votes.some(vote => vote.index === pair.index))
     const leftSide = order[pair.index] ?? 'a'
     const build = (side) => {
       const run = runById.get(side === 'a' ? pair.aRunId : pair.bRunId)
@@ -71,22 +75,25 @@ export function publicExperiment(experiment, runs, options = {}) {
       return {
         url: path === null ? null : `${BLIND_FILE_PATH}?token=${encodeURIComponent(blindToken(experiment.id, pair.index, side, path))}`,
         // 揭晓前连「这是哪一版」都不给。
-        version: revealed ? (side === 'a' ? experiment.versionA : experiment.versionB) : null,
-        runId: revealed ? (side === 'a' ? pair.aRunId : pair.bRunId) : null,
+        version: pairRevealed ? (side === 'a' ? experiment.versionA : experiment.versionB) : null,
+        runId: pairRevealed ? (side === 'a' ? pair.aRunId : pair.bRunId) : null,
       }
     }
     return { index: pair.index, left: build(leftSide), right: build(leftSide === 'a' ? 'b' : 'a') }
   })
   const base = {
     id: experiment.id,
-    status: experiment.status,
+    status: experimentStatus(experiment, runById),
     hypothesis: experiment.hypothesis,
     primaryChange: experiment.primaryChange,
     targetMetric: experiment.targetMetric,
     reps: experiment.reps,
+    budgetRequests: experiment.budgetRequests,
+    requestsUsed: experiment.requestsUsed ?? { image: 0, review: 0 },
     pairs,
     votes: experiment.votes ?? [],
     revealed,
+    canReveal: allPairsReviewed(experiment, runs),
   }
   if (!revealed) return base
   return {
@@ -181,6 +188,18 @@ export function makeEvaluateRoutes(deps) {
         writeJson(res, 201, { ok: true, ...created })
         return
       }
+      if (action === 'experiment.append') {
+        // 追加配对 = 再加 N 对；可同时补额（调高实验预算池），否则额度用完就加不动了。
+        const experiment = store.getExperiment(bodyText(body, 'id', { required: true, max: 120 }))
+        const extra = Number(body.reps)
+        if (experiment.decision || !Number.isInteger(extra) || extra < 1 || experiment.reps + extra > 20) {
+          throw new RequestError('bad-field', 400, '已裁决实验不可追加，总配对数须在 1 至 20 之间')
+        }
+        const budgetRequests = raisedBudget(body, experiment)
+        const updated = await appendExperimentPairs({ store, pipeline, experiment, extra, budgetRequests })
+        writeJson(res, 200, { ok: true, experiment: publicExperiment(updated, store.listRuns({})) })
+        return
+      }
       if (action === 'experiment.vote') {
         const id = bodyText(body, 'id', { required: true, max: 120 })
         const experiment = store.getExperiment(id)
@@ -188,16 +207,25 @@ export function makeEvaluateRoutes(deps) {
         const pick = normalizePick(String(body?.pick ?? ''))
         const pair = (experiment.pairs ?? []).find((item) => item.index === index)
         if (pair === undefined) throw new RequestError('not-found', 404, `这一对不存在：${index}`)
-        const votes = [...(experiment.votes ?? []).filter((vote) => vote.index !== index), { index, pick, at: new Date().toISOString() }]
-        const patched = await store.patchExperiment(id, { votes })
-        writeJson(res, 200, { ok: true, experiment: publicExperiment(patched, store.listRuns({})), voted: votes.length })
+        const patched = await store.patchExperiment(id, current => {
+          if (current.revealedAt || current.decision || current.revealedPairs?.includes(index)) {
+            throw new RequestError('already-revealed', 409, '已揭盲的配对不能改票')
+          }
+          if (!pairReady(pair, new Map(store.listRuns({}).map(run => [run.id, run])))) {
+            throw new RequestError('not-ready', 400, '请等待两张候选图完成')
+          }
+          return { votes: [...current.votes.filter(vote => vote.index !== index), { index, pick, at: new Date().toISOString() }] }
+        })
+        writeJson(res, 200, { ok: true, experiment: publicExperiment(patched, store.listRuns({})), voted: patched.votes.length })
         return
       }
       if (action === 'experiment.reveal') {
         const id = bodyText(body, 'id', { required: true, max: 120 })
         const experiment = store.getExperiment(id)
-        if ((experiment.votes ?? []).length === 0) throw new RequestError('nothing-to-reveal', 400, '还没投票，先逐对判「左更好 / 右更好 / 差不多」')
-        const patched = await store.patchExperiment(id, { revealedAt: new Date().toISOString() })
+        const patched = await store.patchExperiment(id, current => {
+          if (!allPairsReviewed(current, store.listRuns({}))) throw new RequestError('nothing-to-reveal', 400, '请先完成所有可评配对的投票')
+          return { revealedAt: new Date().toISOString(), revealedPairs: current.votes.map(vote => vote.index) }
+        })
         writeJson(res, 200, { ok: true, experiment: publicExperiment(patched, store.listRuns({}), { revealed: true }) })
         return
       }
@@ -214,7 +242,12 @@ export function makeEvaluateRoutes(deps) {
           throw new RequestError('already-decided', 409, '这次实验已经有决定了；要改就新建一次实验')
         }
         const at = new Date().toISOString()
-        let patched = await store.patchExperiment(id, { decision: { verdict, reason, at }, decidedAt: at })
+        let patched = await store.patchExperiment(id, current => {
+          if (current.decision || !current.revealedAt || !allPairsReviewed(current, store.listRuns({}))) {
+            throw new RequestError('not-revealed', 409, '请先完成配对盲评并揭晓')
+          }
+          return { decision: { verdict, reason, at }, decidedAt: at }
+        })
         if (verdict === 'adopted') {
           // 采纳 = 把实验里的「新版」设为默认流程版本（人点了才发生）。
           await store.restoreFlowVersion(experiment.versionB, { at, reason: `采纳实验 ${id}：${reason}` })
@@ -318,38 +351,108 @@ export async function createExperiment({ store, pipeline, body }) {
   const diff = primaryChange(flowA.snapshot, flowB.snapshot)
   if (!diff.ok) throw new RequestError('invalid-experiment', 400, diff.reason)
 
-  const slots = {}
-  for (const entry of batch.assets ?? []) slots[entry.slot] = entry.assetId
-  const created = { a: [], b: [] }
-  for (const version of /** @type {const} */ ([['a', flowA], ['b', flowB]])) {
-    for (let index = 0; index < reps; index += 1) {
-      const run = await pipeline.createRun({
-        title: `实验 ${version[1].label} · 第 ${index + 1} 套`,
-        slots,
-        flowVersionId: version[1].id,
-        batchId,
-      })
-      await pipeline.start(run.run.id)
-      created[version[0]].push(run.run)
-    }
+  const budgetRequests = {}
+  for (const kind of ['image', 'review']) {
+    const value = body.budgetRequests?.[kind] ?? (kind === 'image' ? 60 : 40)
+    if (!Number.isInteger(value) || value < 0) throw new RequestError('bad-field', 400, '预算须为非负整数')
+    budgetRequests[kind] = value
   }
-  const id = `exp-${Date.now().toString(36)}`
   const record = createExperimentRecord({
-    id,
-    aRuns: created.a,
-    bRuns: created.b,
-    batchId,
-    versionA,
-    versionB,
-    hypothesis,
-    primaryChange: diff.field,
-    targetMetric,
-    reps,
-    seed: id,
-    createdAt: new Date().toISOString(),
+    id: 'exp-' + randomUUID(), batchId, versionA, versionB, hypothesis, targetMetric, budgetRequests,
+    primaryChange: diff.field, createdAt: new Date().toISOString(),
   })
-  const added = await store.addExperiment(record)
-  return { experiment: publicExperiment(added, store.listRuns({})), runs: { a: created.a.map((run) => run.id), b: created.b.map((run) => run.id) } }
+  await store.addExperiment(record)
+  const experiment = await appendExperimentPairs({ store, pipeline, experiment: record, extra: reps })
+  return { experiment: publicExperiment(experiment, store.listRuns({})) }
+}
+
+function experimentStatus(experiment, runs) {
+  const records = experiment.pairs.flatMap(pair => [runs.get(pair.aRunId), runs.get(pair.bRunId)])
+  if (records.some(run => run?.error?.kind === 'budget_exhausted')) return 'budget_exhausted'
+  if (records.some(run => ['draft', 'queued', 'running'].includes(run?.status))) return 'running'
+  if (records.some(run => ['failed', 'canceled'].includes(run?.status))) return 'incomplete'
+  return experiment.status
+}
+
+function pairReady(pair, runs) {
+  return [pair.aRunId, pair.bRunId].every(id => {
+    const run = runs.get(id)
+    return run?.status === 'succeeded' && run.outputs?.length > 0
+  })
+}
+
+function allPairsReviewed(experiment, runs) {
+  const byId = new Map(runs.map(run => [run.id, run]))
+  const votes = new Set((experiment.votes ?? []).map(vote => vote.index))
+  const pairs = experiment.pairs ?? []
+  const eligible = pairs.filter(pair => pairReady(pair, byId))
+  return eligible.length > 0 && eligible.every(pair => votes.has(pair.index))
+    && pairs.every(pair => [pair.aRunId, pair.bRunId].every(id =>
+      ['succeeded', 'failed', 'canceled'].includes(byId.get(id)?.status)))
+}
+
+export async function appendExperimentPairs({ store, pipeline, experiment, extra, budgetRequests }) {
+  const batch = store.getBatch(experiment.batchId)
+  const slots = Object.fromEntries(batch.assets.map(entry => [entry.slot, entry.assetId]))
+  const pairs = []
+  for (let index = 0; index < extra; index += 1) {
+    const create = (flowVersionId) => pipeline.createRun({ slots, flowVersionId, batchId: batch.id })
+    const a = await create(experiment.versionA)
+    const b = await create(experiment.versionB)
+    pairs.push({ aRunId: a.run.id, bRunId: b.run.id })
+  }
+  const updated = await store.patchExperiment(experiment.id, current => {
+    if (current.decision || current.reps + extra > 20) throw new RequestError('bad-field', 409, '实验已经裁决或超过配对上限')
+    const indexes = pairs.map((_, i) => current.reps + i + 1)
+    const nextBudget = budgetRequests === null || budgetRequests === undefined
+      ? current.budgetRequests
+      : budgetRequests
+    return {
+      status: 'voting',
+      pairs: [...current.pairs, ...pairs.map((pair, i) => ({ ...pair, index: indexes[i] }))],
+      reps: current.reps + extra,
+      // 新配对的左右顺序由**服务端随机种子**算一次并落盘；公开接口只给「左 / 右」。
+      order: { ...(current.order ?? {}), ...newBlindOrder(current.seed, indexes) },
+      budgetRequests: nextBudget,
+      revealedAt: null,
+    }
+  })
+  for (const pair of pairs) {
+    await pipeline.start(pair.aRunId)
+    await pipeline.start(pair.bRunId)
+  }
+  return updated
+}
+
+/**
+ * 追加配对时的「补额」：只允许调高，且不能低于已经用掉的额度。
+ * 不补额就沿用原额度（额度用完 = 追加的 run 一发请求就被拦，如实标 budget_exhausted）。
+ * @param {any} body 请求体
+ * @param {any} experiment 当前实验
+ * @returns {{ image: number|null, review: number|null }|null} null 表示这次不动预算
+ */
+export function raisedBudget(body, experiment) {
+  const requested = body?.budgetRequests
+  if (requested === null || requested === undefined) return null
+  const current = experiment?.budgetRequests ?? { image: null, review: null }
+  const used = experiment?.requestsUsed ?? { image: 0, review: 0 }
+  const next = {}
+  for (const kind of ['image', 'review']) {
+    const value = requested[kind]
+    if (value === undefined) {
+      next[kind] = current[kind] ?? null
+      continue
+    }
+    if (!Number.isInteger(value) || value < 0) throw new RequestError('bad-field', 400, `预算只接受非负整数（${kind}）`)
+    if (value < (used[kind] ?? 0)) {
+      throw new RequestError('bad-field', 400, `新预算不能低于已用：${kind} 已用 ${used[kind] ?? 0} 次`)
+    }
+    if (value < (current[kind] ?? 0)) {
+      throw new RequestError('bad-field', 400, `补额只能调高不能调低：${kind} 现在是 ${current[kind] ?? 0}`)
+    }
+    next[kind] = value
+  }
+  return next
 }
 
 /**

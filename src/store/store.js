@@ -971,10 +971,28 @@ export class OutfitStore {
    * @param {Record<string, any>} patch
    * @returns {Promise<any>}
    */
+  async reserveExperimentRequest(runId, kind) {
+    const belongs = (experiment) => experiment.pairs.some(pair => pair.aRunId === runId || pair.bRunId === runId)
+    if (!Object.values(this.index.experiments).some(belongs)) return true
+    return this.#mutate((index) => {
+      const experiment = Object.values(index.experiments).find(belongs)
+      if (experiment === undefined) return true
+      const limit = experiment.budgetRequests?.[kind]
+      const used = experiment.requestsUsed?.[kind] ?? 0
+      if (limit != null && used >= limit) return false
+      index.experiments[experiment.id] = {
+        ...experiment,
+        requestsUsed: { ...experiment.requestsUsed, [kind]: used + 1 },
+      }
+      return true
+    })
+  }
+
   async patchExperiment(id, patch) {
     return this.#mutate((index) => {
       const current = index.experiments[id]
       assertOutfit(current !== undefined, 'not-found', `取不到实验：${id}`, { id })
+      patch = typeof patch === 'function' ? patch(current) : patch
       const next = { ...current, ...patch, id: current.id }
       index.experiments[id] = next
       if (patch?.decision !== undefined) {

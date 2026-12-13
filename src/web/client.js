@@ -1713,7 +1713,7 @@ window.__ModuleLoader__.load({
       const [error, setError] = useState('')
       const [busy, setBusy] = useState('')
       const [proposal, setProposal] = useState(null)
-      const [form, setForm] = useState({ batchId: '', versionA: '', versionB: '', hypothesis: '', reps: 3 })
+      const [form, setForm] = useState({ batchId: '', versionA: '', versionB: '', hypothesis: '', reps: 3, imageBudget: 60, reviewBudget: 40 })
       const load = async () => {
         setError('')
         try {
@@ -1806,13 +1806,15 @@ window.__ModuleLoader__.load({
           h('select', { value: form.versionB, 'aria-label': '新版', onChange: (e) => setForm({ ...form, versionB: e.target.value }) },
             (library?.flows ?? []).map((flow) => h('option', { key: flow.id, value: flow.id }, `B ${flow.label}`))),
           h('input', { value: form.hypothesis, placeholder: '假设（例如：提示词强调保留已有衣物）', maxLength: 200, onChange: (e) => setForm({ ...form, hypothesis: e.target.value }) }),
+          ...[['imageBudget', '生图请求上限'], ['reviewBudget', '评审请求上限']].map(([key, label]) =>
+            h('label', { key }, label, h('input', { type: 'number', min: 0, value: form[key], onChange: e => setForm({ ...form, [key]: Number(e.target.value) }) }))),
           h('select', { value: form.reps, 'aria-label': '配对套数', onChange: (e) => setForm({ ...form, reps: Number(e.target.value) }) },
             [3, 5, 8, 10].map((n) => h('option', { key: n, value: n }, `${n} 对`))),
           h('button', {
             type: 'button',
             style: styles.buttonSmall,
             disabled: busy !== '' || form.batchId === '' || form.versionA === '' || form.versionB === '' || form.versionA === form.versionB,
-            onClick: () => void act({ action: 'experiment.create', batchId: form.batchId, versionA: form.versionA, versionB: form.versionB, hypothesis: form.hypothesis, reps: form.reps }),
+            onClick: () => void act({ action: 'experiment.create', batchId: form.batchId, versionA: form.versionA, versionB: form.versionB, hypothesis: form.hypothesis, reps: form.reps, budgetRequests: { image: form.imageBudget, review: form.reviewBudget } }),
           }, '建实验（两版各跑 N 套）')),
         rows)
     }
@@ -1820,6 +1822,8 @@ window.__ModuleLoader__.load({
     /** 单个实验：逐对投票 → 揭盲 → 采纳 / 拒绝。 */
     function ExperimentRow({ experiment, busy, act }) {
       const [reason, setReason] = useState('')
+      const [extra, setExtra] = useState(5)
+      const [topUp, setTopUp] = useState({ image: 80, review: 60 })
       const votes = experiment.votes ?? []
       const pairs = (experiment.pairs ?? []).map((pair) => {
         const myVote = votes.find((vote) => vote.index === pair.index)
@@ -1831,7 +1835,7 @@ window.__ModuleLoader__.load({
         const voteButton = (pick, text) => h('button', {
           type: 'button',
           style: styles.buttonSmall,
-          disabled: busy !== '' || experiment.revealed === true,
+          disabled: busy !== '' || experiment.revealed === true || pair.left?.version != null || !pair.left?.url || !pair.right?.url,
           onClick: () => void act({ action: 'experiment.vote', id: experiment.id, index: pair.index, pick }),
         }, myVote !== undefined && myVote.pick === pick ? '✓ ' + text : text)
         return h('div', { key: pair.index, style: { display: 'flex', gap: '8px', alignItems: 'center', marginTop: '6px' } },
@@ -1848,7 +1852,7 @@ window.__ModuleLoader__.load({
         ? h('button', {
             type: 'button',
             style: styles.buttonSmall,
-            disabled: busy !== '' || votes.length === 0,
+            disabled: busy !== '' || !experiment.canReveal,
             onClick: () => void act({ action: 'experiment.reveal', id: experiment.id }),
           }, '揭盲')
         : h('div', { style: styles.small },
@@ -1865,7 +1869,14 @@ window.__ModuleLoader__.load({
         h('div', { style: styles.small }, `${experiment.id} · ${experiment.status} · 主变化项 ${experiment.primaryChange || '—'} · ${experiment.reps} 对`),
         experiment.hypothesis === '' ? null : h('div', { style: styles.small }, '假设：' + experiment.hypothesis),
         pairs,
-        revealBlock)
+        revealBlock,
+        h('div', { style: styles.small }, '生图 ' + experiment.requestsUsed.image + '/' + (experiment.budgetRequests?.image ?? '不限') + ' · 评审 ' + experiment.requestsUsed.review + '/' + (experiment.budgetRequests?.review ?? '不限')),
+        decision === null && experiment.reps < 20 ? h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', marginTop: '4px' } },
+          h('input', { type: 'number', min: 1, max: 20 - experiment.reps, value: extra, 'aria-label': '追加配对数', onChange: e => setExtra(Number(e.target.value)) }),
+          h('input', { type: 'number', min: 0, value: topUp.image, 'aria-label': '生图预算补额', onChange: e => setTopUp({ ...topUp, image: Number(e.target.value) }) }),
+          h('input', { type: 'number', min: 0, value: topUp.review, 'aria-label': '评审预算补额', onChange: e => setTopUp({ ...topUp, review: Number(e.target.value) }) }),
+          h('button', { type: 'button', disabled: busy !== '' || !Number.isInteger(extra) || extra < 1 || extra + experiment.reps > 20,
+            onClick: () => void act({ action: 'experiment.append', id: experiment.id, reps: extra, budgetRequests: { image: topUp.image, review: topUp.review } }) }, '追加配对 + 补额')) : null)
     }
 
     /** 流程版本块：快照 + 恢复默认 + 用此版本重跑。 */

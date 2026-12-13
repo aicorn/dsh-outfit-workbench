@@ -29,7 +29,7 @@ import {
 } from '../domain/flow.js'
 import { GARMENT_SLOTS, PRODUCT_SLOTS } from '../domain/slots.js'
 import { writeBinaryAtomic } from '../store/atomic.js'
-import { RequestBudget } from '../providers/queue.js'
+import { BudgetPool, RequestBudget } from '../providers/queue.js'
 import { loadPromptSet, promptVersionOf, renderTemplate, stagePromptVersion } from './prompts.js'
 import { modelsheetKey, openModelSheetCache } from './modelsheet.js'
 import { judgeReview, requestReview, unavailableReview, REVIEW_THRESHOLDS } from './review.js'
@@ -629,10 +629,10 @@ export class RunPipeline {
    * 预扣一次评审请求；用完就拒（人工评分不受影响）。
    * @param {string} runId
    */
-  #reserveReview(runId) {
+  async #reserveReview(runId) {
     const pool = this.#reviewPool(runId)
     assertOutfit(
-      pool.reserve(),
+      pool.reserve() && await this.store.reserveExperimentRequest(runId, 'review'),
       'review_budget_exhausted',
       `评审请求预算用完（上限 ${pool.limit ?? '不限'} 次）；人工评分照常可以提交`,
       { runId, limit: pool.limit },
@@ -670,7 +670,7 @@ export class RunPipeline {
       '- confidence：certain 或 uncertain',
       '只返回 JSON：{"score":整数,"note":"最多500字","defectType":"...","defectStage":"...","evidence":"...","reworkSuggestion":"...","confidence":"certain"}',
     ].join('\n')
-    this.#reserveReview(runId)
+    await this.#reserveReview(runId)
     let result
     try {
       result = await requestReview({ config, template: { body }, images: refs.map((ref) => ({ bytes: ref.bytes, mime: ref.mime })) }, { fetchImpl: this.fetchImpl, timeoutMs: config.timeoutMs })
@@ -832,7 +832,7 @@ export class RunPipeline {
       '请找出「缺陷第一次出现」的位置并说明证据；判不准就写 unknown，不要硬猜。',
       `只返回 JSON：{"defectType":"${DEFECT_TYPE_IDS.join('|')}","defectStage":"${FINDING_STAGES.join('|')}","evidence":"最多300字","likelyCause":"可能原因","reworkSuggestion":"建议怎么返工","confidence":"certain|uncertain"}`,
     ].join('\n')
-    this.#reserveReview(runId)
+    await this.#reserveReview(runId)
     let result
     try {
       result = await requestReview({ config, template: { body }, images: refs.map((ref) => ({ bytes: ref.bytes, mime: ref.mime })) }, { fetchImpl: this.fetchImpl, timeoutMs: config.timeoutMs })
@@ -893,7 +893,7 @@ export class RunPipeline {
       '请给一个**只改一处**的具体方案，并说明为什么它能改善最贵的那类问题。',
       `只返回 JSON：{"problem":"要解决的问题","hypothesis":"假设","field":"${'model.id|params.aspect|params.count|params.styleHint|prompts.P1|prompts.P2|prompts.P3|prompts.P4|garmentOrder|review.model|review.template|review.thresholds|rework.mode'}","change":"具体怎么改（一句话）","targetMetric":"预期改善哪个指标","reps":整数,"budgetRequests":{"image":整数,"review":整数}}`,
     ].join('\n')
-    this.#reserveReview('proposal')
+    await this.#reserveReview('proposal')
     let result
     try {
       result = await requestReview({ config, template: { body }, images: [] }, { fetchImpl: this.fetchImpl, timeoutMs: config.timeoutMs })
@@ -1388,8 +1388,10 @@ export class RunPipeline {
     for (let attemptNo = 1; attemptNo <= REVIEW_ATTEMPTS; attemptNo += 1) {
       this.#assertNotCanceled(ctx)
       // 评审也是上游请求，也要预扣（与生图分开记账）；用完就按「未做质检」收口。
-      this.#reserveReview(ctx.runId)
+      let reserved = false
       try {
+        await this.#reserveReview(ctx.runId)
+        reserved = true
         const result = await requestReview(
           {
             config: reviewConfig,
@@ -1422,7 +1424,7 @@ export class RunPipeline {
         await this.store.transitionStageRun(stageRun.id, 'succeeded', { at: this.now() })
         return judged
       } catch (error) {
-        this.reviewPools.get(ctx.runId)?.settle(false)
+        if (reserved) this.reviewPools.get(ctx.runId)?.settle(false)
         lastError = error
         if (error instanceof CanceledError) throw error
         if (!(error instanceof GenerationError) || attemptNo === REVIEW_ATTEMPTS) break
@@ -1493,7 +1495,10 @@ export class RunPipeline {
       latencyMs: ctx.mock?.latencyMs,
       refSummary: input.refs.map((ref) => ({ source: ref.source ?? 'asset', label: ref.fileName, bytes: ref.bytes.length })),
       // 预算在队列里**发出前预扣**（自动重试也各算一次），这里只把池子递进去。
-      budget: ctx.budget,
+      budget: {
+        reserve: async (kind) => ctx.budget.reserve(kind) && await this.store.reserveExperimentRequest(ctx.runId, kind),
+        settle: (kind, success) => ctx.budget.settle(kind, success),
+      },
     })
     const settled = await this.queue.whenSettled(job.id)
     attempt.endedAt = this.now()

@@ -20,6 +20,7 @@ import {
   weeklyReport,
 } from '../src/pipeline/evaluate.js'
 import { sampleSufficiency, SAMPLE_RULES, primaryChange, changedFields } from '../src/domain/flow.js'
+import { publicExperiment, raisedBudget, EVALUATE_ACTIONS } from '../src/routes/evaluate.js'
 import { isUsable } from '../src/domain/rubric.js'
 
 /**
@@ -412,4 +413,77 @@ test('老记录（无 flowVersionId / 无评分字段）照样能打开、能补
   } finally {
     await world.close()
   }
+})
+
+test('盲评顺序：来自服务端随机种子并落盘，不能从实验 id / 序号推出来', async () => {
+  const experiment = createExperimentRecord({
+    id: 'exp-fixed-id',
+    aRuns: [{ id: 'run-a1' }, { id: 'run-a2' }, { id: 'run-a3' }],
+    bRuns: [{ id: 'run-b1' }, { id: 'run-b2' }, { id: 'run-b3' }],
+    batchId: 'batch-x',
+    versionA: 'flow-1',
+    versionB: 'flow-2',
+    createdAt: '2026-12-13T00:00:00.000Z',
+  })
+  assert.equal(typeof experiment.seed, 'string')
+  assert.notEqual(experiment.seed, experiment.id, '种子不能等于实验 id（否则看 id 就能算顺序）')
+  assert.equal(experiment.order['1'] !== undefined || experiment.order[1] !== undefined, true, '顺序要落盘')
+  assert.deepEqual(blindOrder(experiment), experiment.order, 'blindOrder 直接读落盘顺序')
+
+  // 换成别的 id / 是否揭晓都不影响顺序（证明它不依赖公开信息）
+  assert.deepEqual(blindOrder({ ...experiment, id: 'exp-another-id' }), experiment.order)
+
+  // 公开接口里不能出现种子与顺序
+  const view = publicExperiment(experiment, [
+    { id: 'run-a1', outputs: ['runs/a1/p3-1-1.png'] },
+    { id: 'run-b1', outputs: ['runs/b1/p3-1-1.png'] },
+  ], { revealed: false })
+  const json = JSON.stringify(view)
+  assert.equal(json.includes('"seed"'), false, '公开响应不能带 seed')
+  assert.equal(json.includes('"order"'), false, '公开响应不能带 order')
+  assert.equal(json.includes('run-a1') || json.includes('run-b1'), false, '揭晓前连 runId 都不能出现')
+})
+
+test('预算补额：额度用完后补额可以继续，调低 / 低于已用被拒', async () => {
+  const world = await createWorld({ scenario: 'all-good' })
+  try {
+    await world.store.addExperiment({
+      id: 'exp-budget',
+      kind: 'pair',
+      batchId: 'batch-x',
+      versionA: 'flow-1',
+      versionB: 'flow-2',
+      hypothesis: '',
+      primaryChange: 'prompts.P2',
+      targetMetric: '',
+      budgetRequests: { image: 1, review: 0 },
+      requestsUsed: { image: 0, review: 0 },
+      reps: 1,
+      pairs: [{ index: 1, aRunId: 'run-a1', bRunId: 'run-b1' }],
+      seed: 'secret-seed',
+      order: { 1: 'a' },
+      status: 'voting',
+      votes: [],
+      decision: null,
+      createdAt: '2026-12-13T00:00:00.000Z',
+    })
+    assert.equal(await world.store.reserveExperimentRequest('run-a1', 'image'), true)
+    assert.equal(await world.store.reserveExperimentRequest('run-b1', 'image'), false, '额度用完就该拒')
+
+    // 补额：调高到 3 → 能继续
+    const next = raisedBudget({ budgetRequests: { image: 3 } }, world.store.getExperiment('exp-budget'))
+    assert.deepEqual(next, { image: 3, review: 0 })
+    await world.store.patchExperiment('exp-budget', { budgetRequests: next })
+    assert.equal(await world.store.reserveExperimentRequest('run-b1', 'image'), true)
+
+    // 调低 / 低于已用：拒绝
+    assert.throws(() => raisedBudget({ budgetRequests: { image: 1 } }, world.store.getExperiment('exp-budget')), /只能调高|不能低于/)
+    assert.throws(() => raisedBudget({ budgetRequests: { image: -1 } }, world.store.getExperiment('exp-budget')), /非负整数/)
+  } finally {
+    await world.close()
+  }
+})
+
+test('追加配对的动作只定义一次（防止重复分支里有一支永远不执行）', () => {
+  assert.equal(EVALUATE_ACTIONS.filter((action) => action === 'experiment.append').length, 1)
 })

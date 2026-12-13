@@ -70,6 +70,8 @@ node scripts/demo-evaluate.mjs
 7. **流程版本只看流程**：换模型 / 改模板 / 调顺序 / 改参数 / 改评审规则 / 改返工策略 → 新版本；换素材 → 只出新批次。
 8. **实验只改一处**：两个版本差不止一项会被拒绝，并列出全部差异项。
 9. **样本门槛**：每版 ≥8 套已人工评估且有效配对 ≥8 才算「样本充分」；达到也只说「样本充分（不构成统计显著）」，不写「显著」。
+10. **左右顺序猜不出来**：每对的「左 / 右」由**服务端随机种子**生成一次并落盘（`experiment.order`），公开接口只回不透明标签；响应里没有 seed / order / runId。
+11. **实验预算可以补额**：追加配对时可以同时调高实验预算池（只能调高、不能低于已用）；不补额就加不动——新 run 的第一笔请求会在发出前被拦，如实标 `budget_exhausted`。
 10. **人才能拍板**：采纳 / 拒绝、恢复默认版本、人工评分与裁决都只有面板入口，agent 没有这些工具。
 
 ## 4. 数据长什么样
@@ -106,7 +108,7 @@ node scripts/demo-evaluate.mjs
 | POST | `/api/outfit/run-action` | `rate-stage`（人工）/ `review-stage`（agent，只回「已完成」）/ `verdict-stage` / `rework-from` / `diagnose` / 原有 start·cancel·rerun·archive |
 | GET | `/api/outfit/evaluate?view=weekly&since=` | 周报（九项指标 + 高频问题） |
 | GET | `/api/outfit/evaluate?view=library` | 流程版本 / 批次 / 实验 / 审计 |
-| POST | `/api/outfit/evaluate` | `experiment.create` / `experiment.vote` / `experiment.reveal` / `experiment.decide` / `flow.restore` / `flow.rerun` / `propose` |
+| POST | `/api/outfit/evaluate` | `experiment.create` / `experiment.append`（可带 `budgetRequests` 补额）/ `experiment.vote` / `experiment.reveal` / `experiment.decide` / `flow.restore` / `flow.rerun` / `propose` |
 | GET | `/api/outfit/blind-file?token=` | 盲评看图（令牌反查，响应不带文件名与 runId） |
 | GET/POST | `/api/outfit/evaluate-config` | 返工方式（manual / auto）+ 评审请求预算 |
 

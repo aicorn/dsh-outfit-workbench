@@ -9,7 +9,7 @@
  * 1. 阶段评分：某个候选（`段id#序号`）有了人工首评 → 只揭晓那一个；
  * 2. 全流程诊断：诊断覆盖的**每一段、每个候选**都完成人工首评**且**有裁决 → 才揭晓整份。
  */
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { SAMPLE_RULES, pairRuns, sampleSufficiency } from '../domain/flow.js'
 import { artifactIdOf, firstHumanRating, isUsable } from '../domain/rubric.js'
 
@@ -26,16 +26,54 @@ function hashNumber(seed) {
 }
 
 /**
+ * 一个主键的左右顺序。
+ *
+ * 用**服务端随机种子**（不是实验 id），并且只存服务端；公开接口只回「左 / 右」标签。
+ * 早期记录没有 `order` 时按旧的 `seed:id` 兜底（只为不把老数据弄坏），
+ * 新实验一律走持久化的随机顺序。
+ *
+ * @param {string} secret 服务端随机种子
+ * @param {number} index 配对序号
+ * @returns {'a'|'b'}
+ */
+function orderOfIndex(secret, index) {
+  return hashNumber(`${secret}:${index}`) % 2 === 0 ? 'a' : 'b'
+}
+
+/**
+ * 给若干对生成顺序（建实验 / 追加配对都走它）。
+ * @param {string} secret
+ * @param {number[]} indexes
+ * @returns {Record<number, 'a'|'b'>}
+ */
+export function newBlindOrder(secret, indexes) {
+  /** @type {Record<number, 'a'|'b'>} */
+  const order = {}
+  for (const index of indexes) order[index] = orderOfIndex(secret, index)
+  return order
+}
+
+/**
  * 每一对里「左 / 右」各是哪个版本的映射（隐藏身份，刷新不变）。
- * @param {{ id: string, seed?: string, pairs: Array<{ index: number }> }} experiment
+ *
+ * **顺序来自 `experiment.order`（建实验时用随机种子算一次并落盘）**，
+ * 不从实验 id / 配对序号推导——否则任何能看到实验 id 的人都能算出哪边是新版。
+ * @param {{ id?: string, seed?: string, order?: Record<string, string>, pairs: Array<{ index: number }> }} experiment
  * @returns {Record<number, 'a'|'b'>}
  */
 export function blindOrder(experiment) {
-  const seed = typeof experiment?.seed === 'string' && experiment.seed !== '' ? experiment.seed : String(experiment?.id ?? 'seed')
   /** @type {Record<number, 'a'|'b'>} */
   const order = {}
+  const stored = experiment?.order
   for (const pair of experiment?.pairs ?? []) {
-    order[pair.index] = hashNumber(`${seed}:${pair.index}`) % 2 === 0 ? 'a' : 'b'
+    const persisted = stored?.[pair.index]
+    if (persisted === 'a' || persisted === 'b') {
+      order[pair.index] = persisted
+      continue
+    }
+    // 老记录（没有 order 字段）兜底：按当时的 seed / id 推导，行为与旧版一致。
+    const seed = typeof experiment?.seed === 'string' && experiment.seed !== '' ? experiment.seed : String(experiment?.id ?? 'seed')
+    order[pair.index] = orderOfIndex(seed, pair.index)
   }
   return order
 }
@@ -284,7 +322,12 @@ export function metricsOf(input) {
       && stage.stage !== 'P4'
       && stage.status === 'succeeded'
       && stage.attemptNo === 1)
-    const evals = firstRound.flatMap((stage) => artifactEvaluations(stage))
+    const scene = firstRound.find(stage => stage.stage === 'P3')
+    const skipped = stageRuns.find(stage => stage.runId === run.id && stage.stage === 'P3'
+      && stage.attemptNo === 1 && stage.status === 'skipped')
+    const finished = scene ?? firstRound.find(stage => stage.stage === 'P2'
+      && skipped?.inputAssetIds?.includes(stage.outputPath))
+    const evals = finished === undefined ? [] : artifactEvaluations(finished)
     if (evals.length === 0) continue
     const allRated = evals.every((item) => item.decision !== null)
     for (const item of evals) {
@@ -294,7 +337,7 @@ export function metricsOf(input) {
     }
     if (!allRated) continue
     setsRated += 1
-    if (evals.some((item) => item.decision?.verdict === 'usable')) setsUsable += 1
+    if (evals.some(item => isUsable({ score: item.first?.score, verdict: item.decision?.verdict }))) setsUsable += 1
   }
 
   // ⑥ 返工改善率 / ⑦ 返工挽回率（按「段 → 多次尝试」比前后人工首评）
@@ -437,6 +480,8 @@ export function highFrequencyProblems(stageRuns) {
  */
 export function createExperimentRecord(input) {
   const pairs = pairRuns(input.aRuns ?? [], input.bRuns ?? [])
+  // 服务端随机种子：**不要把实验 id 当种子**（能看 id 就能算左右顺序）。order 落盘，刷新不变。
+  const seed = String(input.seed ?? randomUUID())
   return {
     id: input.id,
     kind: 'pair',
@@ -449,7 +494,9 @@ export function createExperimentRecord(input) {
     budgetRequests: { image: input.budgetRequests?.image ?? null, review: input.budgetRequests?.review ?? null },
     reps: pairs.length,
     pairs,
-    seed: String(input.seed ?? input.id),
+    seed,
+    order: newBlindOrder(seed, pairs.map((pair) => pair.index)),
+    requestsUsed: { image: 0, review: 0 },
     status: pairs.length === 0 ? 'empty' : 'voting',
     votes: [],
     outcome: { win: 0, tie: 0, loss: 0, failed: 0 },

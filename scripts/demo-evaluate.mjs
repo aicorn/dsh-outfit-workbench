@@ -12,7 +12,7 @@
  * 真实使用时这些动作必须由人在面板上做——agent 没有人工评分/裁决的工具。
  */
 import { createWorld } from '../test/fixtures/outer-vanishes.mjs'
-import { createExperiment } from '../src/routes/evaluate.js'
+import { EVALUATE_PATH, makeEvaluateRoutes } from '../src/routes/evaluate.js'
 import { ensureFlowVersion, flowSnapshotOf } from '../src/domain/flow.js'
 import { metricsOf, redactForBlind, revealExperiment, weeklyReport, blindOrder } from '../src/pipeline/evaluate.js'
 import { publicExperiment as publicExperimentOf } from '../src/routes/evaluate.js'
@@ -106,57 +106,67 @@ try {
   const v2 = await ensureFlowVersion(world.store, newSnapshot, { at: new Date().toISOString(), source: 'adopted' })
   log(`新版流程：${v2.id}（与 ${run.flowVersionId} 只差 prompts.P2）`)
 
-  const created = await createExperiment({
-    store: world.store,
-    pipeline: world.pipeline,
-    body: {
-      batchId: run.batchId,
-      versionA: run.flowVersionId,
-      versionB: v2.id,
-      hypothesis: '提示词里强调保留已有衣物，能减少「新件吃掉旧件」',
-      targetMetric: '整套可用率',
-      reps: 3,
-    },
-  })
-  let experiment = world.store.getExperiment(created.experiment.id)
-  log(`实验 ${experiment.id} · 状态 ${experiment.status} · 配对 ${experiment.pairs.length} · 主变化项 ${experiment.primaryChange}`)
-  // 演示投票：A/B 位置按 blindOrder 随机，这里统一投「右边更好」。
-  const order = blindOrder(experiment)
-  const votes = experiment.pairs.map((pair) => ({ index: pair.index, pick: 'right', at: new Date().toISOString(), at_order: order[pair.index] }))
-  experiment = await world.store.patchExperiment(experiment.id, { votes })
-  const firstReveal = revealExperiment(experiment)
-  log(`揭盲（3 对）：胜 ${firstReveal.votes.win} / 平 ${firstReveal.votes.tie} / 负 ${firstReveal.votes.loss} → ${firstReveal.conclusion}`)
-
-  log('\n== 8. 追加配对到 8 对（样本充分，仍不称「显著」）==')
-  // 再建 5 对（每版 5 套）并把票补满
-  for (let index = 0; index < 5; index += 1) {
-    for (const flowId of [run.flowVersionId, v2.id]) {
-      const extra = await world.pipeline.createRun({
-        title: `追加配对 · ${flowId} · ${index + 1}`,
-        slots: { 'person.face': world.slots['person.face'], 'person.pose': world.slots['person.pose'], 'product.outer': world.slots['product.outer'], 'product.top': world.slots['product.top'], 'scene.env': world.store.listAssets({ slot: 'scene.env' })[0].id },
-        flowVersionId: flowId,
-        batchId: run.batchId,
-      })
-      await world.pipeline.start(extra.run.id)
-      await world.pipeline.whenSettled(extra.run.id)
-    }
+  const route = makeEvaluateRoutes({
+    getStore: async () => world.store,
+    getPipeline: async () => world.pipeline,
+    getSettings: async () => world.pipeline.settings,
+  }).find(item => item.path === EVALUATE_PATH)
+  async function action(body, expected) {
+    const bytes = Buffer.from(JSON.stringify(body))
+    let status
+    let result
+    await route.handler({
+      method: 'POST', url: EVALUATE_PATH, socket: { remoteAddress: '127.0.0.1' },
+      headers: { 'content-type': 'application/json', 'content-length': String(bytes.length) },
+      async *[Symbol.asyncIterator]() { yield bytes },
+    }, {
+      setHeader() {},
+      writeHead(code) { status = code },
+      end(value) { status = this.statusCode ?? status; result = JSON.parse(value) },
+    })
+    if (expected === undefined ? status >= 400 : status !== expected) throw new Error(JSON.stringify({ body, status, result }))
+    return result
   }
-  const extraRunsA = world.store.listRuns({}).filter((item) => item.flowVersionId === run.flowVersionId).map((item) => item.id)
-  const extraRunsB = world.store.listRuns({}).filter((item) => item.flowVersionId === v2.id).map((item) => item.id)
-  const pairs = Math.min(extraRunsA.length, extraRunsB.length)
-  const allVotes = Array.from({ length: pairs }, (_, index) => ({ index: index + 1, pick: 'right', at: new Date().toISOString() }))
-  experiment = await world.store.patchExperiment(experiment.id, {
-    reps: pairs,
-    pairs: Array.from({ length: pairs }, (_, index) => ({ index: index + 1, aRunId: extraRunsA[index], bRunId: extraRunsB[index] })),
-    votes: allVotes,
+  const created = await action({
+    action: 'experiment.create', batchId: run.batchId, versionA: run.flowVersionId, versionB: v2.id,
+    hypothesis: '保留已有衣物', targetMetric: '整套可用率', reps: 3,
+    budgetRequests: { image: 100, review: 100 },
   })
-  const full = revealExperiment(experiment)
-  log(`揭盲（${full.votes.judged} 对）：胜 ${full.votes.win} / 平 ${full.votes.tie} / 负 ${full.votes.loss}`)
-  log(`样本：A ${full.sample.progress.setsA}/8 套 · B ${full.sample.progress.setsB}/8 套 · 有效配对 ${full.sample.progress.judgedPairs}/8 → ${full.conclusion}`)
-
-  log('\n== 9. 人点「采用新版」（写默认版本 + 审计）==')
-  await world.store.restoreFlowVersion(v2.id, { at: new Date().toISOString(), reason: '演示：采纳实验结论' })
-  await world.store.patchExperiment(experiment.id, { decision: { verdict: 'adopted', reason: '演示：新版返工更少', at: new Date().toISOString() }, decidedAt: new Date().toISOString() })
+  const id = created.experiment.id
+  async function voteFrom(firstIndex) {
+    const current = world.store.getExperiment(id)
+    for (const pair of current.pairs.filter(pair => pair.index >= firstIndex)) {
+      await Promise.all([pair.aRunId, pair.bRunId].map(runId => world.pipeline.whenSettled(runId)))
+      await action({ action: 'experiment.vote', id, index: pair.index, pick: 'right' })
+      if (pair.index === firstIndex) await action({ action: 'experiment.reveal', id }, 400)
+    }
+    return (await action({ action: 'experiment.reveal', id })).experiment.reveal
+  }
+  await action({ action: 'experiment.decide', id, verdict: 'adopted', reason: '提前采纳应拒绝' }, 409)
+  const limited = await action({
+    action: 'experiment.create', batchId: run.batchId, versionA: run.flowVersionId, versionB: v2.id,
+    reps: 1, budgetRequests: { image: 1, review: 0 },
+  })
+  const limitedId = limited.experiment.id
+  const [limitedPair] = world.store.getExperiment(limitedId).pairs
+  await Promise.all([limitedPair.aRunId, limitedPair.bRunId].map(id => world.pipeline.whenSettled(id)))
+  if (world.store.getExperiment(limitedId).requestsUsed?.image !== 1) throw new Error('两条 Run 须共享生图上限')
+  // 补额：额度用完的实验可以调高预算继续；不补额就加不动（新 run 一发请求就被拦）。
+  const blocked = await action({ action: 'experiment.append', id: limitedId, reps: 1 })
+  log(`不补额追加：状态 ${blocked.experiment.status}（生图已用 ${blocked.experiment.requestsUsed.image}/${blocked.experiment.budgetRequests.image}）`)
+  await action({ action: 'experiment.append', id: limitedId, reps: 1, budgetRequests: { image: 20 } })
+  const toppedExp = world.store.getExperiment(limitedId)
+  const newPair = toppedExp.pairs[toppedExp.pairs.length - 1]
+  const newStatuses = await Promise.all([newPair.aRunId, newPair.bRunId].map(async runId => (await world.pipeline.whenSettled(runId)).status))
+  log(`补额后追加：这一对 ${newStatuses.join(' / ')}（生图已用 ${toppedExp.requestsUsed.image}/${toppedExp.budgetRequests.image}）`)
+  const firstReveal = await voteFrom(1)
+  log('3 对揭盲：' + firstReveal.conclusion)
+  await action({ action: 'experiment.append', id, reps: 5 })
+  const full = await voteFrom(4)
+  if (!full.sample.sufficient || full.votes.judged !== 8) throw new Error('应通过同一实验的 8 对盲评')
+  log('8 对揭盲：' + full.conclusion)
+  await action({ action: 'experiment.decide', id, verdict: 'adopted', reason: '演示：新版返工更少' })
+  const experiment = world.store.getExperiment(id)
   log(`默认流程版本：${world.store.defaultFlowVersion().id}`)
   log(`审计：${world.store.listAudit({ limit: 3 }).map((item) => item.kind).join(' / ')}`)
 

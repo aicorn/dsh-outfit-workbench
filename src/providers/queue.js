@@ -285,7 +285,7 @@ export class GenerationQueue {
       const attemptStartedAt = Date.now()
       // 预算：**发出前**预扣（重试也算一次真实请求），额度不够就不发。
       const budget = input.budget
-      if (budget !== undefined && budget.reserve('image') !== true) {
+      if (budget !== undefined && (await budget.reserve('image')) !== true) {
         const finished = await this.store.updateJob(jobId, {
           status: 'failed',
           attempts,

@@ -2213,6 +2213,66 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * 全流程诊断卡：按钮有等待态、防重复提交，成功后自动展开结果。
+     * 盲评期间只显示「诊断已完成 + 还差哪几段」，要等人工裁决完才给结论。
+     */
+    function DiagnosisCard({ detail, runId, ready, onRefresh }) {
+      const [pending, setPending] = useState(false)
+      const [error, setError] = useState('')
+      const [opened, setOpened] = useState(false)
+      const diagnosis = detail?.diagnosis ?? null
+      const pendingStages = detail?.pendingDiagnosisStages ?? []
+      const run = async () => {
+        if (pending) return
+        setPending(true)
+        setError('')
+        try {
+          await postJson(API.runAction, { id: runId, action: 'diagnose' })
+          setOpened(true)
+          await onRefresh?.()
+        } catch (err) {
+          setError(err.message)
+        } finally {
+          setPending(false)
+        }
+      }
+      const conclusion = diagnosis === null
+        ? null
+        : pendingStages.length > 0
+          ? h('div', { style: styles.small }, `诊断已完成；还需裁决 ${pendingStages.join('、')} 后才能揭晓（盲评）`)
+          : h('div', { style: styles.small },
+              `缺陷：${diagnosis.defectTypeLabel} · 首次出现 ${diagnosis.defectStage}`,
+              h('div', null, `证据：${diagnosis.evidence}`),
+              h('div', null, `可能原因：${diagnosis.likelyCause}`),
+              h('div', null, `返工建议：${diagnosis.reworkSuggestion}`),
+              diagnosis.confidence === 'uncertain' ? h('div', null, '（模型标了不确定，以人工判断为准）') : null)
+      return h('div', { style: { marginTop: '8px' } },
+        h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
+          h('button', {
+            type: 'button',
+            style: styles.buttonSmall,
+            disabled: pending || ready !== true,
+            onClick: () => void run(),
+          }, pending ? '诊断中…' : '全流程诊断'),
+          error === '' ? null : h('span', { role: 'alert', style: { ...styles.small, color: colors.error } }, `诊断失败：${error}`),
+          error !== '' ? null : h('span', { style: styles.small }, pending ? '正在看完整时间线…' : (diagnosis === null ? '' : '诊断已完成'))),
+        conclusion === null
+          ? null
+          : h('details', { open: opened || pendingStages.length === 0 },
+              h('summary', null, '诊断结果'),
+              conclusion))
+    }
+
+    /** 单个候选的操作反馈：等待中 / 已保存（带时间）/ 具体错误。 */
+    function ArtifactFeedback({ feedback }) {
+      if (feedback === null || feedback === undefined) return null
+      const time = Number.isFinite(feedback.at) ? new Date(feedback.at).toLocaleTimeString() : ''
+      const style = feedback.kind === 'error'
+        ? { ...styles.small, color: colors.error }
+        : { ...styles.small, color: feedback.kind === 'ok' ? colors.primary : colors.dimmed }
+      return h('div', { role: feedback.kind === 'error' ? 'alert' : 'status', style }, `${feedback.message}${time === '' ? '' : ' · ' + time}`)
+    }
     /** 阶段评分卡：人工先独立评（盲评）→ 揭晓两方依据与分差 → 裁决 / 定向返工。 */
     const DEFECT_OPTIONS = [
       ['none', '无缺陷'], ['face_mismatch', '脸不像'], ['pose_error', '姿势错'],
@@ -2224,20 +2284,38 @@ window.__ModuleLoader__.load({
         ? stage.artifacts
         : [{ artifactId: null, url: stage.outputUrl, ratings: [], decisions: [] }]
       const [draft, setDraft] = useState({})
-      const [pending, setPending] = useState('')
-      const [error, setError] = useState('')
+      // 按候选记录在途操作：`{ 'review-stage|stage#1': true }`——一个候选在跑，别的候选照样能点。
+      const [pendingMap, setPendingMap] = useState({})
+      // 每个候选各自的反馈：{ [artifactId]: { kind: 'pending'|'ok'|'error', message, at } }
+      const [feedback, setFeedback] = useState({})
       const fieldOf = (artifactId, key) => draft[`${artifactId}:${key}`] ?? ''
       const setField = (artifactId, key, value) => setDraft((prev) => ({ ...prev, [`${artifactId}:${key}`]: value }))
-      const call = async (body) => {
-        setPending(String(body.action) + String(body.artifactId ?? ''))
-        setError('')
+      const ping = (key, kind, message) => setFeedback((prev) => ({ ...prev, [key]: { kind, message, at: Date.now() } }))
+      const feedbackOf = (key) => feedback[key] ?? null
+      const pendingOf = (key) => Object.keys(pendingMap).some((token) => token.endsWith(`|${key}`))
+      const markPending = (token, on) => setPendingMap((prev) => {
+        const next = { ...prev }
+        if (on) next[token] = true
+        else delete next[token]
+        return next
+      })
+      const call = async (body, key, okMessage) => {
+        const token = `${body.action}|${key}`
+        if (pendingMap[token] === true) return
+        markPending(token, true)
+        ping(key, 'pending', body.action === 'review-stage' ? 'Agent 评审中…' : '保存中…')
         try {
           await postJson(API.runAction, body)
+          if (body.action === 'review-stage') {
+            ping(key, 'ok', '本次评审已保存，提交人工评分后揭晓')
+          } else {
+            ping(key, 'ok', okMessage ?? '已保存')
+          }
           await onChanged?.()
         } catch (err) {
-          setError(err.message)
+          ping(key, 'error', err.message)
         } finally {
-          setPending('')
+          markPending(token, false)
         }
       }
       const targets = { P1: ['正脸', '姿势'], P2: ['上一轮穿搭', '本轮商品'], P3: ['换装结果', '环境'] }
@@ -2247,7 +2325,7 @@ window.__ModuleLoader__.load({
           ? API.runFile + '?id=' + encodeURIComponent(runId) + '&file=' + encodeURIComponent(String(id).split('/').pop())
           : API.assetFile + '?id=' + encodeURIComponent(id) + '&which=original',
       }))
-      const busy = pending !== ''
+      // 每个候选的按钮自己判断在途状态（pendingOf），不再用全局 busy。
       return h('details', { style: { marginTop: '10px' } },
         h('summary', null, [
           stage.stage, stage.slot, '第' + stage.attemptNo + '次',
@@ -2296,19 +2374,19 @@ window.__ModuleLoader__.load({
                 ['严重偏离', '明显缺陷', '需修改', '可用', '高度符合'].map((label, i) =>
                   h('option', { key: i, value: i + 1 }, (i + 1) + ' · ' + label))),
               h('input', { value: note, maxLength: 500, placeholder: '评分依据（选填）', onChange: (event) => setField(key, 'note', event.target.value) }),
-              h('button', { type: 'button', style: styles.buttonSmall, disabled: busy || score === '', onClick: () => call({ id: runId, stageId: stage.id, artifactId: artifact.artifactId, action: 'rate-stage', score: Number(score), note }) }, '保存人工评分'),
-              h('button', { type: 'button', style: styles.buttonSmall, disabled: busy || ready !== true, onClick: () => call({ id: runId, stageId: stage.id, artifactId: artifact.artifactId, action: 'review-stage' }) }, '请 Agent 评图')),
+              h('button', { type: 'button', style: styles.buttonSmall, disabled: pendingOf(key) || score === '', onClick: () => call({ id: runId, stageId: stage.id, artifactId: artifact.artifactId, action: 'rate-stage', score: Number(score), note }, key, '人工评分已保存') }, '保存人工评分'),
+              h('button', { type: 'button', style: styles.buttonSmall, disabled: pendingOf(key) || ready !== true, onClick: () => call({ id: runId, stageId: stage.id, artifactId: artifact.artifactId, action: 'review-stage' }, key) }, pendingOf(key) ? 'Agent 评审中…' : '请 Agent 评图')),
             h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '6px', alignItems: 'center' } },
               h('select', { value: defectType, 'aria-label': '缺陷类型', onChange: (event) => setField(key, 'type', event.target.value) },
                 DEFECT_OPTIONS.map(([value, label]) => h('option', { key: value, value }, label))),
               h('select', { value: defectStage, 'aria-label': '首次出现阶段', onChange: (event) => setField(key, 'stage', event.target.value) },
                 ['P1', 'P2', 'P3', 'unknown'].map((value) => h('option', { key: value, value }, '首次出现在 ' + value))),
-              h('button', { type: 'button', style: styles.buttonSmall, disabled: busy || artifact.artifactId == null, onClick: () => call({ id: runId, stageId: stage.id, artifactId: artifact.artifactId, action: 'verdict-stage', verdict: 'usable', finding, note }) }, '可用'),
-              h('button', { type: 'button', style: styles.buttonSmall, disabled: busy || artifact.artifactId == null, onClick: () => call({ id: runId, stageId: stage.id, artifactId: artifact.artifactId, action: 'verdict-stage', verdict: 'rework', finding, note }) }, '这需返工'),
+              h('button', { type: 'button', style: styles.buttonSmall, disabled: pendingOf(key) || artifact.artifactId == null, onClick: () => call({ id: runId, stageId: stage.id, artifactId: artifact.artifactId, action: 'verdict-stage', verdict: 'usable', finding, note }, key, '已记为可用') }, '可用'),
+              h('button', { type: 'button', style: styles.buttonSmall, disabled: pendingOf(key) || artifact.artifactId == null, onClick: () => call({ id: runId, stageId: stage.id, artifactId: artifact.artifactId, action: 'verdict-stage', verdict: 'rework', finding, note }, key, '已记为需返工') }, '这需返工'),
               decision?.verdict === 'rework'
-                ? h('button', { type: 'button', style: styles.buttonSmall, disabled: busy, onClick: () => call({ id: runId, action: 'rework-from', stage: stage.stage, slot: stage.slot ?? undefined }) }, '从这里返工')
+                ? h('button', { type: 'button', style: styles.buttonSmall, disabled: pendingOf(key), onClick: () => call({ id: runId, action: 'rework-from', stage: stage.stage, slot: stage.slot ?? undefined }, key, '已从这里返工') }, '从这里返工')
                 : null),
-            error === '' ? null : h('div', { role: 'alert', style: styles.banner('error') }, error))
+            h(ArtifactFeedback, { feedback: feedbackOf(key) }))
         }))
     }
 
@@ -2382,32 +2460,12 @@ window.__ModuleLoader__.load({
               ? h('div', { style: styles.small }, '流程版本：未记录（历史数据，无快照）')
               : h('div', { style: styles.small }, `流程 ${detail.flowVersion?.label ?? run.flowVersionId} · 批次 ${detail.batch?.id ?? run.batchId ?? '—'}`
                   + (detail.flowVersion?.isDefault === true ? '（当前默认）' : '')),
-            detail.diagnosis === null || detail.diagnosis === undefined
-              ? null
-              : h('details', null,
-                  h('summary', null, '全流程诊断'),
-                  (detail.pendingDiagnosisStages ?? []).length > 0
-                    ? h('div', { style: styles.small }, `诊断已完成；还需裁决 ${(detail.pendingDiagnosisStages ?? []).join('、')} 后才能揭晓（盲评）`)
-                    : h('div', { style: styles.small },
-                        `缺陷：${detail.diagnosis.defectTypeLabel} · 首次出现 ${detail.diagnosis.defectStage}`,
-                        h('div', null, `证据：${detail.diagnosis.evidence}`),
-                        h('div', null, `可能原因：${detail.diagnosis.likelyCause}`),
-                        h('div', null, `返工建议：${detail.diagnosis.reworkSuggestion}`),
-                        detail.diagnosis.confidence === 'uncertain' ? h('div', null, '（模型标了不确定，以人工判断为准）') : null)),
-            h('div', { style: { display: 'flex', gap: '6px', marginTop: '6px' } },
-              h('button', {
-                type: 'button',
-                style: styles.buttonSmall,
-                disabled: busy || detail.defaults?.reviewReady !== true,
-                onClick: async () => {
-                  try {
-                    await postJson(API.runAction, { id: run.id, action: 'diagnose' })
-                    onRefresh()
-                  } catch (err) {
-                    window.alert?.(err.message)
-                  }
-                },
-              }, '全流程诊断')),
+            h(DiagnosisCard, {
+              detail,
+              runId: run.id,
+              ready: detail.defaults?.reviewReady,
+              onRefresh,
+            }),
             h('h3', null, '阶段评分'),
             (detail.history ?? []).filter(stage => stage.status === 'succeeded' && stage.outputUrl).map(stage =>
               h(StageRating, { key: stage.id, stage, runId: run.id, ready: detail.defaults?.reviewReady, onChanged: onRefresh, onZoom })),
@@ -3948,6 +4006,8 @@ window.__ModuleLoader__.load({
         ChannelFormDrawer,
         TasksPanel,
         ReviewPanel,
+        DiagnosisCard,
+        ArtifactFeedback,
         StageRating,
         RunRow,
         RunDetailDrawer,

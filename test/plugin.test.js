@@ -642,3 +642,151 @@ test('plugin: apply 注册 agent 工具，且每个都带 output.schema + render
   }
   assert.equal(host.VERSION, '0.5.7')
 })
+test('plugin: 阶段评图 / 诊断有等待态与防重复，按候选独立反馈（模拟评审）', async () => {
+  const clientPath = join(REPO_ROOT, 'src', 'web', 'client.js')
+  /** @type {any} */
+  let captured = null
+  globalThis.window = { __ModuleLoader__: { load(definition) { captured = definition } } }
+  await import(`${pathToFileURL(clientPath).href}?t=${Date.now()}-interactive`)
+  assert.ok(captured, '模块没有被 __ModuleLoader__ 接住')
+
+  // 可交互的假 React：useState 真的会改值，靠 rerender 重新算树。
+  let hookState = []
+  let cursor = 0
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) }),
+    useState: (initial) => {
+      const index = cursor
+      cursor += 1
+      if (!(index in hookState)) hookState[index] = typeof initial === 'function' ? initial() : initial
+      const set = (value) => {
+        hookState[index] = typeof value === 'function' ? value(hookState[index]) : value
+      }
+      return [hookState[index], set]
+    },
+    useEffect: () => {},
+    useMemo: (factory) => factory(),
+    useCallback: (fn) => fn,
+  }
+  const mod = captured.factory((id) => {
+    if (id === 'react') return React
+    throw new Error(`客户端不该 require 其他模块：${id}`)
+  })
+  const { StageRating, DiagnosisCard } = mod.__internals
+
+  const texts = []
+  const buttonNodes = []
+  const render = (node) => {
+    if (node === null || node === undefined || node === true || node === false) return
+    if (Array.isArray(node)) { for (const child of node) render(child); return }
+    if (typeof node !== 'object') { texts.push(String(node)); return }
+    if (node.type === 'button') buttonNodes.push(node)
+    if (typeof node.type === 'function') { render(node.type({ ...node.props, children: node.children })); return }
+    for (const child of node.children) render(child)
+  }
+  const flatten = (node) => {
+    if (node === null || node === undefined || node === true || node === false) return ''
+    if (Array.isArray(node)) return node.map(flatten).join('')
+    if (typeof node !== 'object') return String(node)
+    return (node.children ?? []).map(flatten).join('')
+  }
+  const mount = (element) => {
+    hookState = []
+    const rerender = () => {
+      cursor = 0
+      texts.length = 0
+      buttonNodes.length = 0
+      render(element)
+    }
+    rerender()
+    return rerender
+  }
+  const findButton = (label) => buttonNodes.find((node) => flatten(node).includes(label))
+  const flush = async () => { for (let i = 0; i < 6; i += 1) await new Promise((resolve) => setTimeout(resolve, 0)) }
+
+  // 可控的 fetch：先挂起，测试决定何时成功 / 失败
+  const calls = []
+  let pendingResolvers = []
+  globalThis.fetch = () => new Promise((resolve, reject) => {
+    calls.push({ resolve, reject })
+    pendingResolvers.push(resolve)
+  })
+  const okResponse = () => ({ ok: true, status: 200, async json() { return { ok: true, rated: true } } })
+  const errResponse = () => ({ ok: false, status: 500, async json() { return { message: '评审模型回 500' } } })
+
+  const artifact = (id) => ({ artifactId: id, url: `/api/outfit/run-file?id=r1&file=${id}.png`, ratings: [], decisions: [] })
+  const stage = {
+    id: 'stage-1', stage: 'P3', slot: null, attemptNo: 1, inputAssetIds: [], outputUrl: '/api/outfit/run-file?id=r1&file=a.png',
+    agentRated: false, ratings: [], artifacts: [artifact('stage-1#1'), artifact('stage-1#2')],
+  }
+
+  try {
+    const rerender = mount(React.createElement(StageRating, { stage, runId: 'r1', ready: true, onChanged: async () => {}, onZoom: () => {} }))
+    const reviewButtons = buttonNodes.filter((node) => flatten(node).includes('请 Agent 评图'))
+    assert.equal(reviewButtons.length, 2, '两个候选各有一个评图按钮')
+
+    // ① 点击第 1 个候选：立刻进入「Agent 评审中…」并禁用；连点只发一次请求
+    reviewButtons[0].props.onClick()
+    rerender()
+    assert.ok(texts.some((text) => text.includes('Agent 评审中…')), '点完立刻显示等待文案')
+    assert.equal(findButton('Agent 评审中…').props.disabled, true, '等待期间按钮禁用')
+    assert.equal(calls.length, 1, '第一次点击发一次请求')
+    findButton('Agent 评审中…').props.onClick?.()
+    assert.equal(calls.length, 1, '连点不会重复提交')
+
+    // ② 另一个候选仍可独立点击
+    const secondButton = buttonNodes.filter((node) => flatten(node).includes('请 Agent 评图'))
+    assert.equal(secondButton.length, 1, '第 2 个候选还在等点击')
+    secondButton[0].props.onClick()
+    rerender()
+    assert.equal(calls.length, 2, '两个候选各发一次')
+
+    // ③ 第 1 个成功：只更新它自己的反馈，第 2 个仍在等待
+    calls[0].resolve(okResponse())
+    await flush()
+    rerender()
+    assert.ok(texts.some((text) => text.includes('本次评审已保存，提交人工评分后揭晓')), '成功后给完成反馈')
+    assert.ok(texts.some((text) => text.includes('Agent 评审中…')), '第 2 个候选还在等待（状态互不影响）')
+    // 盲评：没有人工评分时，界面上不出现 Agent 分数
+    assert.equal(texts.some((text) => /Agent · .*\/5/.test(text)), false, '人工没评分前不显示 Agent 分数')
+
+    // ④ 第 2 个失败：错误显示在它旁边，按钮恢复可点
+    calls[1].resolve(errResponse())
+    await flush()
+    rerender()
+    assert.ok(texts.some((text) => text.includes('评审模型回 500')), '失败要显示具体错误')
+    assert.equal(buttonNodes.filter((node) => flatten(node).includes('请 Agent 评图') && node.props.disabled !== true).length, 2, '失败后两个候选的按钮都可再点')
+    assert.equal(calls.length, 2)
+  } finally {
+    delete globalThis.fetch
+  }
+
+  // ⑤ 全流程诊断：等待态 + 防重复 + 成功后展开结果
+  const diagnosisCalls = []
+  globalThis.fetch = () => new Promise((resolve) => {
+    diagnosisCalls.push(resolve)
+  })
+  try {
+    const detail = {
+      diagnosis: {
+        defectType: 'garment_gone', defectTypeLabel: '已有衣物被吃掉', defectStage: 'P2',
+        evidence: '外套没了', likelyCause: '上装覆盖', reworkSuggestion: '从 P2 上装返工', confidence: 'certain',
+      },
+      pendingDiagnosisStages: ['P2:product.top'],
+    }
+    const rerender = mount(React.createElement(DiagnosisCard, { detail, runId: 'r1', ready: true, onRefresh: async () => {} }))
+    findButton('全流程诊断').props.onClick()
+    rerender()
+    assert.ok(texts.some((text) => text.includes('诊断中…')), '诊断要有等待态')
+    assert.equal(findButton('诊断中…').props.disabled, true, '诊断中禁用')
+    findButton('诊断中…').props.onClick?.()
+    assert.equal(diagnosisCalls.length, 1, '连点只发一次诊断请求')
+    diagnosisCalls[0]({ ok: true, status: 200, async json() { return { ok: true, diagnosed: true } } })
+    await flush()
+    rerender()
+    assert.ok(texts.some((text) => text.includes('诊断已完成')), '成功后提示已完成')
+    assert.ok(texts.some((text) => text.includes('还需裁决 P2:product.top')), '盲评期间只给待裁决阶段')
+  } finally {
+    delete globalThis.fetch
+  }
+})

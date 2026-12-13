@@ -195,7 +195,7 @@ export function makeEvaluateRoutes(deps) {
         if (experiment.decision || !Number.isInteger(extra) || extra < 1 || experiment.reps + extra > 20) {
           throw new RequestError('bad-field', 400, '已裁决实验不可追加，总配对数须在 1 至 20 之间')
         }
-        const budgetRequests = raisedBudget(body, experiment)
+        const budgetRequests = requestedBudget(body)
         const updated = await appendExperimentPairs({ store, pipeline, experiment, extra, budgetRequests })
         writeJson(res, 200, { ok: true, experiment: publicExperiment(updated, store.listRuns({})) })
         return
@@ -401,19 +401,20 @@ export async function appendExperimentPairs({ store, pipeline, experiment, extra
     const b = await create(experiment.versionB)
     pairs.push({ aRunId: a.run.id, bRunId: b.run.id })
   }
+  // 所有改动都放进**同一次原子更新**：预算按库里最新的额度与已用次数校验，
+  // 并只合并本次明确提交的额度项——两笔并发补额不会互相覆盖。
   const updated = await store.patchExperiment(experiment.id, current => {
     if (current.decision || current.reps + extra > 20) throw new RequestError('bad-field', 409, '实验已经裁决或超过配对上限')
     const indexes = pairs.map((_, i) => current.reps + i + 1)
-    const nextBudget = budgetRequests === null || budgetRequests === undefined
-      ? current.budgetRequests
-      : budgetRequests
+    const budget = mergeBudget(current, budgetRequests)
+    const seeded = ensurePrivateOrder(current, indexes)
     return {
       status: 'voting',
       pairs: [...current.pairs, ...pairs.map((pair, i) => ({ ...pair, index: indexes[i] }))],
       reps: current.reps + extra,
-      // 新配对的左右顺序由**服务端随机种子**算一次并落盘；公开接口只给「左 / 右」。
-      order: { ...(current.order ?? {}), ...newBlindOrder(current.seed, indexes) },
-      budgetRequests: nextBudget,
+      seed: seeded.seed,
+      order: seeded.order,
+      budgetRequests: budget,
       revealedAt: null,
     }
   })
@@ -425,35 +426,66 @@ export async function appendExperimentPairs({ store, pipeline, experiment, extra
 }
 
 /**
- * 追加配对时的「补额」：只允许调高，且不能低于已经用掉的额度。
- * 不补额就沿用原额度（额度用完 = 追加的 run 一发请求就被拦，如实标 budget_exhausted）。
- * @param {any} body 请求体
- * @param {any} experiment 当前实验
- * @returns {{ image: number|null, review: number|null }|null} null 表示这次不动预算
+ * 补额合并（**必须在 store 的原子更新回调里调用**，拿到的 `current` 是最新值）：
+ * - 只合并本次明确提交的项，没提交的项原样保留；
+ * - 取两者较大值：并发里「较低的旧请求」不会把已经生效的额度调回去；
+ * - 额度不得低于已用次数，否则直接拒（不写库）。
+ * @param {any} current 库里的最新实验
+ * @param {{ image?: number, review?: number }|null} requested 本次请求体里的额度项
+ * @returns {{ image: number|null, review: number|null }}
  */
-export function raisedBudget(body, experiment) {
-  const requested = body?.budgetRequests
-  if (requested === null || requested === undefined) return null
-  const current = experiment?.budgetRequests ?? { image: null, review: null }
-  const used = experiment?.requestsUsed ?? { image: 0, review: 0 }
-  const next = {}
+export function mergeBudget(current, requested) {
+  const base = { image: null, review: null, ...(current?.budgetRequests ?? {}) }
+  if (requested === null || requested === undefined) return base
+  const used = current?.requestsUsed ?? { image: 0, review: 0 }
   for (const kind of ['image', 'review']) {
+    if (requested[kind] === undefined) continue
     const value = requested[kind]
-    if (value === undefined) {
-      next[kind] = current[kind] ?? null
-      continue
-    }
     if (!Number.isInteger(value) || value < 0) throw new RequestError('bad-field', 400, `预算只接受非负整数（${kind}）`)
     if (value < (used[kind] ?? 0)) {
       throw new RequestError('bad-field', 400, `新预算不能低于已用：${kind} 已用 ${used[kind] ?? 0} 次`)
     }
-    if (value < (current[kind] ?? 0)) {
-      throw new RequestError('bad-field', 400, `补额只能调高不能调低：${kind} 现在是 ${current[kind] ?? 0}`)
-    }
-    next[kind] = value
+    const previous = base[kind]
+    base[kind] = previous === null || previous === undefined ? value : Math.max(previous, value)
+  }
+  return base
+}
+
+function requestedBudget(body) {
+  const requested = body?.budgetRequests
+  if (requested === null || requested === undefined) return null
+  const next = {}
+  for (const kind of ['image', 'review']) {
+    if (requested[kind] === undefined) continue
+    next[kind] = Number(requested[kind])
   }
   return next
 }
+
+/**
+ * 保证这次追加出来的配对用**服务端私有种子**，且不改变既有配对已经公示过的左右顺序。
+ *
+ * - 老实验（没有 `order`、种子还是公开 id）：先把已有配对按旧规则推导出的映射**落盘**
+ *   （与已有投票保持一致），再换成随机私有种子，新增配对用新种子；
+ * - 新实验：沿用已有私有种子，只给新序号补 order。
+ * @param {any} current
+ * @param {number[]} indexes 新增配对的序号
+ * @returns {{ seed: string, order: Record<number, 'a'|'b'> }}
+ */
+export function ensurePrivateOrder(current, indexes) {
+  const stored = current.order ?? {}
+  // ① 老实验：已有配对没有落盘顺序 → 先按旧规则（公开 id 当种子）把它固定下来，保住已有投票的对应关系。
+  const hasUnpersisted = (current.pairs ?? []).some(pair => stored[pair.index] === undefined)
+  const materialized = hasUnpersisted ? blindOrder({ ...current, order: stored }) : stored
+  // ② 种子是公开 id（或干脆没有）→ 换成服务端私有随机种子；已经私有的沿用，别让老配对的映射漂移。
+  const seedIsPublic = typeof current.seed !== 'string' || current.seed === '' || current.seed === current.id
+  const seed = seedIsPublic ? randomUUID() : String(current.seed)
+  return {
+    seed,
+    order: { ...materialized, ...newBlindOrder(seed, indexes) },
+  }
+}
+
 
 /**
  * 本周起点（本地时间周一 00:00，ISO 串）。

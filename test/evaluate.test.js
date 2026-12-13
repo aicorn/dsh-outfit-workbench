@@ -12,6 +12,7 @@ import { createWorld, PROMPTS_DIR } from './fixtures/outer-vanishes.mjs'
 import {
   artifactsOf,
   blindOrder,
+  newBlindOrder,
   createExperimentRecord,
   metricsOf,
   pendingDiagnosisStages,
@@ -20,7 +21,7 @@ import {
   weeklyReport,
 } from '../src/pipeline/evaluate.js'
 import { sampleSufficiency, SAMPLE_RULES, primaryChange, changedFields } from '../src/domain/flow.js'
-import { publicExperiment, raisedBudget, EVALUATE_ACTIONS } from '../src/routes/evaluate.js'
+import { publicExperiment, mergeBudget, appendExperimentPairs, EVALUATE_ACTIONS } from '../src/routes/evaluate.js'
 import { isUsable } from '../src/domain/rubric.js'
 
 /**
@@ -471,19 +472,164 @@ test('预算补额：额度用完后补额可以继续，调低 / 低于已用�
     assert.equal(await world.store.reserveExperimentRequest('run-b1', 'image'), false, '额度用完就该拒')
 
     // 补额：调高到 3 → 能继续
-    const next = raisedBudget({ budgetRequests: { image: 3 } }, world.store.getExperiment('exp-budget'))
+    const next = mergeBudget(world.store.getExperiment('exp-budget'), { image: 3 })
     assert.deepEqual(next, { image: 3, review: 0 })
     await world.store.patchExperiment('exp-budget', { budgetRequests: next })
     assert.equal(await world.store.reserveExperimentRequest('run-b1', 'image'), true)
 
     // 调低 / 低于已用：拒绝
-    assert.throws(() => raisedBudget({ budgetRequests: { image: 1 } }, world.store.getExperiment('exp-budget')), /只能调高|不能低于/)
-    assert.throws(() => raisedBudget({ budgetRequests: { image: -1 } }, world.store.getExperiment('exp-budget')), /非负整数/)
+    assert.throws(() => mergeBudget(world.store.getExperiment('exp-budget'), { image: 1 }), /不能低于已用/)
+    assert.throws(() => mergeBudget(world.store.getExperiment('exp-budget'), { image: -1 }), /非负整数/)
   } finally {
     await world.close()
   }
 })
 
+test('并发补额：两笔同时调不同额度，都保留且不会互相覆盖', async () => {
+  const world = await createWorld({ scenario: 'all-good' })
+  try {
+    await world.store.addExperiment({
+      id: 'exp-race',
+      kind: 'pair',
+      batchId: 'batch-x',
+      versionA: 'flow-1',
+      versionB: 'flow-2',
+      hypothesis: '',
+      primaryChange: 'prompts.P2',
+      targetMetric: '',
+      budgetRequests: { image: 1, review: 1 },
+      requestsUsed: { image: 0, review: 0 },
+      reps: 0,
+      pairs: [],
+      seed: 'private-seed',
+      order: {},
+      status: 'voting',
+      votes: [],
+      decision: null,
+      createdAt: '2026-12-13T00:00:00.000Z',
+    })
+    // 两笔并发补额都走 store 的原子更新回调，mergeBudget 拿到的是库里最新的额度。
+    await Promise.all([
+      world.store.patchExperiment('exp-race', current => ({ budgetRequests: mergeBudget(current, { image: 20 }) })),
+      world.store.patchExperiment('exp-race', current => ({ budgetRequests: mergeBudget(current, { review: 15 }) })),
+    ])
+    assert.deepEqual(world.store.getExperiment('exp-race').budgetRequests, { image: 20, review: 15 }, '两笔补额都要留下')
+    // 较低的一笔晚到也不能把已经生效的额度调回去
+    await world.store.patchExperiment('exp-race', current => ({ budgetRequests: mergeBudget(current, { image: 5 }) }))
+    assert.deepEqual(world.store.getExperiment('exp-race').budgetRequests, { image: 20, review: 15 })
+  } finally {
+    await world.close()
+  }
+})
+
+
+
+test('并发追加配对：两笔同时提交，两批配对都保留、额度都生效', async () => {
+  const world = await createWorld({ scenario: 'all-good' })
+  try {
+    const { run } = await world.runOnce()
+    const id = 'exp-append-race'
+    await world.store.addExperiment({
+      id,
+      kind: 'pair',
+      batchId: run.batchId,
+      versionA: run.flowVersionId,
+      versionB: run.flowVersionId,
+      hypothesis: '',
+      primaryChange: 'prompts.P2',
+      targetMetric: '',
+      budgetRequests: { image: 1, review: 1 },
+      requestsUsed: { image: 0, review: 0 },
+      reps: 0,
+      pairs: [],
+      seed: 'private-seed',
+      order: {},
+      status: 'voting',
+      votes: [],
+      decision: null,
+      createdAt: '2026-12-13T00:00:00.000Z',
+    })
+    await Promise.all([
+      appendExperimentPairs({ store: world.store, pipeline: world.pipeline, experiment: world.store.getExperiment(id), extra: 1, budgetRequests: { image: 20 } }),
+      appendExperimentPairs({ store: world.store, pipeline: world.pipeline, experiment: world.store.getExperiment(id), extra: 1, budgetRequests: { review: 15 } }),
+    ])
+    const after = world.store.getExperiment(id)
+    await Promise.all(after.pairs.flatMap((pair) => [world.pipeline.whenSettled(pair.aRunId), world.pipeline.whenSettled(pair.bRunId)]))
+
+    assert.equal(after.reps, 2, '两批新增配对都要保留')
+    assert.deepEqual(after.pairs.map((pair) => pair.index).sort((a, b) => a - b), [1, 2], '配对序号不重复')
+    assert.deepEqual(after.budgetRequests, { image: 20, review: 15 }, '两笔补额都生效')
+    assert.equal(typeof after.order['1'], 'string')
+    assert.equal(typeof after.order['2'], 'string')
+
+    // 已用次数 = 这批 Run 真正发出去的请求数（P4 算评审、其余算生图）
+    const stageRuns = Object.values(world.store.index.stageRuns).filter((stage) => after.pairs.some((pair) => stage.runId === pair.aRunId || stage.runId === pair.bRunId))
+    const imageUsed = stageRuns.filter((stage) => stage.stage !== 'P4').reduce((sum, stage) => sum + (stage.attempts?.length ?? 0), 0)
+    const reviewUsed = after.pairs.length * 2 // 每条 Run 一次 P4 评审（stub 一次就成功）
+    const settled = world.store.getExperiment(id)
+    assert.equal(settled.requestsUsed.image, imageUsed, '生图已用次数要准')
+    assert.equal(settled.requestsUsed.review, reviewUsed, '评审已用次数要准')
+  } finally {
+    await world.close()
+  }
+})
+
+test('旧实验追加配对：先固化已有左右顺序、再换私有种子，投票归属不变', async () => {
+  const world = await createWorld({ scenario: 'all-good' })
+  try {
+    const { run } = await world.runOnce()
+    const legacyId = 'exp-legacy'
+    // 老实验：种子 = 公开 id，且没有落盘顺序
+    const expectedLeft = newBlindOrder(legacyId, [1])[1]
+    await world.store.addExperiment({
+      id: legacyId,
+      kind: 'pair',
+      batchId: run.batchId,
+      versionA: run.flowVersionId,
+      versionB: run.flowVersionId,
+      hypothesis: '',
+      primaryChange: 'prompts.P2',
+      targetMetric: '',
+      budgetRequests: { image: 60, review: 40 },
+      requestsUsed: { image: 0, review: 0 },
+      reps: 1,
+      pairs: [{ index: 1, aRunId: run.id, bRunId: run.id }],
+      seed: legacyId,
+      status: 'voting',
+      votes: [{ index: 1, pick: 'right', at: '2026-12-13T00:00:00.000Z' }],
+      decision: null,
+      createdAt: '2026-12-13T00:00:00.000Z',
+    })
+    const before = world.store.getExperiment(legacyId)
+    assert.equal(before.order, undefined, '老实验确实没有落盘顺序')
+
+    await appendExperimentPairs({ store: world.store, pipeline: world.pipeline, experiment: before, extra: 1 })
+    const after = world.store.getExperiment(legacyId)
+    const appended = after.pairs.find((pair) => pair.index === 2)
+    await Promise.all([world.pipeline.whenSettled(appended.aRunId), world.pipeline.whenSettled(appended.bRunId)])
+
+    assert.equal(after.order['1'], expectedLeft, '老配对的左右顺序必须保持（否则已有投票的归属会翻）')
+    assert.notEqual(after.seed, legacyId, '种子不能还是公开 id')
+    assert.notEqual(after.seed, after.id)
+    assert.equal(typeof after.order['2'], 'string', '新配对也要落盘顺序')
+
+    // 已有投票（选右）在新顺序下仍然指向同一版本
+    const reveal = revealExperiment(after)
+    const expectedWin = expectedLeft === 'a' ? 1 : 0
+    assert.equal(reveal.votes.win, expectedWin, '投票归属不变')
+
+    // 公开响应依旧匿名：没有 seed / order / 未揭晓配对的版本
+    const view = publicExperiment(after, world.store.listRuns({}), { revealed: false })
+    const json = JSON.stringify(view)
+    assert.equal(json.includes('"seed"'), false)
+    assert.equal(json.includes('"order"'), false)
+    const second = view.pairs.find((pair) => pair.index === 2)
+    assert.equal(second.left.version, null, '新配对投票前仍是盲的')
+    assert.equal(second.right.version, null)
+  } finally {
+    await world.close()
+  }
+})
 test('追加配对的动作只定义一次（防止重复分支里有一支永远不执行）', () => {
   assert.equal(EVALUATE_ACTIONS.filter((action) => action === 'experiment.append').length, 1)
 })

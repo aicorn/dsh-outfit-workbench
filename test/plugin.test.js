@@ -724,7 +724,25 @@ test('plugin: 阶段评图 / 诊断有等待态与防重复，按候选独立反
     calls.push({ resolve, reject })
     pendingResolvers.push(resolve)
   })
-  const okResponse = () => ({ ok: true, status: 200, async json() { return { ok: true, rated: true } } })
+  const okResponse = () => ({
+    ok: true,
+    status: 200,
+    async json() {
+      return {
+        ok: true,
+        rated: true,
+        rating: {
+          source: 'agent',
+          score: 3,
+          model: 'vision-x',
+          artifactId: 'stage-1#1',
+          note: '袖口有点糊',
+          at: '2026-12-13T08:00:00.000Z',
+          finding: { defectType: 'garment_wrong', defectStage: 'P3', evidence: '袖口糊', reworkSuggestion: '重跑 P3', confidence: 'certain' },
+        },
+      }
+    },
+  })
   const errResponse = () => ({ ok: false, status: 500, async json() { return { message: '评审模型回 500' } } })
 
   const artifact = (id) => ({ artifactId: id, url: `/api/outfit/run-file?id=r1&file=${id}.png`, ratings: [], decisions: [] })
@@ -759,6 +777,12 @@ test('plugin: 阶段评图 / 诊断有等待态与防重复，按候选独立反
     await flush()
     rerender()
     assert.ok(texts.some((text) => text.includes('本次评审已保存（左侧已更新）')), '成功后给完成反馈')
+    assert.equal(texts.filter((text) => text.includes('本次评审已保存（左侧已更新）')).length, 1, '提示只出现在 Agent 区，不串到人工区')
+    // ★ 用户报的 bug：评审成功后页面上要立刻出现结果（不等刷新）
+    assert.ok(texts.some((text) => text.includes('3/5')), 'Agent 分数立刻显示')
+    assert.ok(texts.some((text) => text.includes('依据：袖口有点糊')), '评分依据立刻显示')
+    assert.ok(texts.some((text) => text.includes('缺陷：新件款式/颜色错')), '缺陷类型立刻显示')
+    assert.ok(texts.some((text) => text.includes('返工建议：重跑 P3')), '返工建议立刻显示')
     assert.ok(texts.some((text) => text.includes('Agent 评审中…')), '第 2 个候选还在等待（状态互不影响）')
     // 盲评：没有人工评分时，界面上不出现 Agent 分数
     assert.equal(texts.some((text) => /Agent · .*\/5/.test(text)), false, '人工没评分前不显示 Agent 分数')
@@ -768,7 +792,7 @@ test('plugin: 阶段评图 / 诊断有等待态与防重复，按候选独立反
     await flush()
     rerender()
     assert.ok(texts.some((text) => text.includes('评审模型回 500')), '失败要显示具体错误')
-    assert.equal(buttonNodes.filter((node) => flatten(node).includes('请 Agent 评图') && node.props.disabled !== true).length, 2, '失败后两个候选的按钮都可再点')
+    assert.equal(buttonNodes.filter((node) => /请 Agent 评图|重新评审/.test(flatten(node)) && node.props.disabled !== true).length, 2, '失败后两个候选的按钮都可再点')
     assert.equal(calls.length, 2)
   } finally {
     delete globalThis.fetch

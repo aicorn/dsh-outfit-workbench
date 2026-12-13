@@ -2292,12 +2292,27 @@ window.__ModuleLoader__.load({
       const [draft, setDraft] = useState({})
       // 按候选记录在途操作：`{ 'review-stage|stage#1': true }`——一个候选在跑，别的候选照样能点。
       const [pendingMap, setPendingMap] = useState({})
-      // 每个候选各自的反馈：{ [artifactId]: { kind: 'pending'|'ok'|'error', message, at } }
+      // 反馈按「区域 + 候选」分开：Agent 区的提示不会跑到人工区（`agent|stage#1` / `human|stage#1`）。
       const [feedback, setFeedback] = useState({})
+      // 服务端响应里带回的最新结果先存本地，刷新回来之前也能立刻显示。
+      const [local, setLocal] = useState({})
+      const emptyLocal = { agent: [], human: [], decisions: [] }
+      const localOf = (key) => local[key] ?? emptyLocal
+      const pushLocal = (key, field, value) => setLocal((prev) => {
+        if (value === null || value === undefined) return prev
+        const current = prev[key] ?? emptyLocal
+        const list = [...(current[field] ?? []), value]
+        const deduped = list.filter((item, index) => list.findIndex((other) => (other.at ?? '') === (item.at ?? '')) === index)
+        return { ...prev, [key]: { ...current, [field]: deduped.slice(-20) } }
+      })
+      const mergeByAt = (server, extra) => {
+        const list = [...(server ?? []), ...(extra ?? [])]
+        return list.filter((item, index) => list.findIndex((other) => (other.at ?? '') === (item.at ?? '')) === index)
+      }
       const fieldOf = (artifactId, key) => draft[`${artifactId}:${key}`] ?? ''
       const setField = (artifactId, key, value) => setDraft((prev) => ({ ...prev, [`${artifactId}:${key}`]: value }))
-      const ping = (key, kind, message) => setFeedback((prev) => ({ ...prev, [key]: { kind, message, at: Date.now() } }))
-      const feedbackOf = (key) => feedback[key] ?? null
+      const ping = (key, area, kind, message) => setFeedback((prev) => ({ ...prev, [`${area}|${key}`]: { kind, message, at: Date.now() } }))
+      const feedbackOf = (key, area) => feedback[`${area}|${key}`] ?? null
       const pendingOf = (key) => Object.keys(pendingMap).some((token) => token.endsWith(`|${key}`))
       const pendingActionOf = (key, action) => pendingMap[`${action}|${key}`] === true
       const markPending = (token, on) => setPendingMap((prev) => {
@@ -2306,18 +2321,21 @@ window.__ModuleLoader__.load({
         else delete next[token]
         return next
       })
-      const call = async (body, key, okMessage) => {
+      const call = async (body, key, area, okMessage) => {
         const token = `${body.action}|${key}`
         if (pendingMap[token] === true) return
         markPending(token, true)
-        ping(key, 'pending', body.action === 'review-stage' ? 'Agent 评审中…' : '保存中…')
+        ping(key, area, 'pending', body.action === 'review-stage' ? 'Agent 评审中…' : '保存中…')
         try {
-          await postJson(API.runAction, body)
-          ping(key, 'ok', okMessage ?? '已保存')
+          const result = await postJson(API.runAction, body)
+          if (body.action === 'review-stage') pushLocal(key, 'agent', result?.rating)
+          if (body.action === 'rate-stage') pushLocal(key, 'human', result?.rating)
+          if (body.action === 'verdict-stage') pushLocal(key, 'decisions', result?.decision)
+          ping(key, area, 'ok', okMessage ?? '已保存')
           await onChanged?.()
         } catch (err) {
-          // 失败只报错；上次成功的 Agent 结果留在数据里，继续显示。
-          ping(key, 'error', err.message)
+          // 失败只报错；上次成功的结果还在数据里（连同本地缓存）继续显示。
+          ping(key, area, 'error', err.message)
         } finally {
           markPending(token, false)
         }
@@ -2344,13 +2362,17 @@ window.__ModuleLoader__.load({
               pic.label))),
         artifacts.map((artifact, index) => {
           const key = artifact.artifactId ?? 'stage'
-          const agentRatings = (artifact.ratings ?? []).filter((item) => item.source === 'agent')
-          const humanRatings = (artifact.ratings ?? []).filter((item) => item.source === 'human')
+          const mine = localOf(key)
+          const agentRatings = mergeByAt((artifact.ratings ?? []).filter((item) => item.source === 'agent'), mine.agent)
+            .sort((a, b) => String(a.at ?? '').localeCompare(String(b.at ?? '')))
+          const humanRatings = mergeByAt((artifact.ratings ?? []).filter((item) => item.source === 'human'), mine.human)
+            .sort((a, b) => String(a.at ?? '').localeCompare(String(b.at ?? '')))
+          const decisions = mergeByAt(artifact.decisions ?? [], mine.decisions)
           const latestAgent = agentRatings.slice(-1)[0] ?? null
           const olderAgent = agentRatings.slice(0, -1).reverse()
           const firstHuman = humanRatings.find((item) => item.firstHuman === true) ?? null
           const latestHuman = humanRatings.slice(-1)[0] ?? null
-          const decision = (artifact.decisions ?? []).slice(-1)[0] ?? null
+          const decision = decisions.slice(-1)[0] ?? null
           const score = fieldOf(key, 'score')
           const note = fieldOf(key, 'note')
           const defectType = fieldOf(key, 'type') || 'none'
@@ -2386,10 +2408,10 @@ window.__ModuleLoader__.load({
                     type: 'button',
                     style: styles.buttonSmall,
                     disabled: pendingOf(key) || ready !== true,
-                    onClick: () => call({ id: runId, stageId: stage.id, artifactId: artifact.artifactId, action: 'review-stage' }, key, '本次评审已保存（左侧已更新）'),
+                    onClick: () => call({ id: runId, stageId: stage.id, artifactId: artifact.artifactId, action: 'review-stage' }, key, 'agent', '本次评审已保存（左侧已更新）'),
                   }, pendingActionOf(key, 'review-stage') ? 'Agent 评审中…' : (latestAgent === null ? '请 Agent 评图' : '重新评审')),
                   ready !== true ? h('span', { style: styles.small }, '（先配置评审模型）') : null),
-                h(ArtifactFeedback, { feedback: feedbackOf(key) })),
+                h(ArtifactFeedback, { feedback: feedbackOf(key, 'agent') })),
               // ── 右：人工评价（始终可填）
               h('div', { style: paneStyle },
                 h('div', { style: { fontWeight: 600, marginBottom: '4px' } }, '人工评价'),
@@ -2410,20 +2432,20 @@ window.__ModuleLoader__.load({
                   h('select', { value: defectStage, 'aria-label': '首次出现阶段', onChange: (event) => setField(key, 'stage', event.target.value) },
                     ['P1', 'P2', 'P3', 'unknown'].map((value) => h('option', { key: value, value }, '首次出现在 ' + value)))),
                 h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '6px' } },
-                  h('button', { type: 'button', style: styles.buttonSmall, disabled: pendingOf(key) || score === '', onClick: () => call({ id: runId, stageId: stage.id, artifactId: artifact.artifactId, action: 'rate-stage', score: Number(score), note }, key, '人工评价已保存') }, '保存人工评分'),
-                  h('button', { type: 'button', style: styles.buttonSmall, disabled: pendingOf(key) || artifact.artifactId == null, onClick: () => call({ id: runId, stageId: stage.id, artifactId: artifact.artifactId, action: 'verdict-stage', verdict: 'usable', finding, note }, key, '已记为可用') }, '可用'),
-                  h('button', { type: 'button', style: styles.buttonSmall, disabled: pendingOf(key) || artifact.artifactId == null, onClick: () => call({ id: runId, stageId: stage.id, artifactId: artifact.artifactId, action: 'verdict-stage', verdict: 'rework', finding, note }, key, '已记为需返工') }, '需返工')),
+                  h('button', { type: 'button', style: styles.buttonSmall, disabled: pendingOf(key) || score === '', onClick: () => call({ id: runId, stageId: stage.id, artifactId: artifact.artifactId, action: 'rate-stage', score: Number(score), note }, key, 'human', '人工评价已保存') }, '保存人工评分'),
+                  h('button', { type: 'button', style: styles.buttonSmall, disabled: pendingOf(key) || artifact.artifactId == null, onClick: () => call({ id: runId, stageId: stage.id, artifactId: artifact.artifactId, action: 'verdict-stage', verdict: 'usable', finding, note }, key, 'human', '已记为可用') }, '可用'),
+                  h('button', { type: 'button', style: styles.buttonSmall, disabled: pendingOf(key) || artifact.artifactId == null, onClick: () => call({ id: runId, stageId: stage.id, artifactId: artifact.artifactId, action: 'verdict-stage', verdict: 'rework', finding, note }, key, 'human', '已记为需返工') }, '需返工')),
                 decision === null
                   ? null
                   : h('div', { style: styles.small }, `裁决：${decision.verdict === 'usable' ? '可用' : '需返工'}${decision.finding?.defectType && decision.finding.defectType !== 'none' ? ' · ' + defectLabel(decision.finding.defectType) + ' · 首次出现在 ' + decision.finding.defectStage : ''}`),
-                h(ArtifactFeedback, { feedback: feedbackOf(key) })),
+                h(ArtifactFeedback, { feedback: feedbackOf(key, 'human') })),
             ),
             delta === null
               ? null
               : h('div', { style: styles.small }, `分差 Δ=${delta} · 评分${delta <= 1 ? '接近' : '分歧较大'}${located === null ? '' : ' · 定位' + located}`),
             decision?.verdict === 'rework'
               ? h('div', { style: { marginTop: '6px' } },
-                  h('button', { type: 'button', style: styles.buttonSmall, disabled: pendingOf(key), onClick: () => call({ id: runId, action: 'rework-from', stage: stage.stage, slot: stage.slot ?? undefined }, key, '已从这里返工（返工前 / 后对照见下方历史）') }, '从这里返工'))
+                  h('button', { type: 'button', style: styles.buttonSmall, disabled: pendingOf(key), onClick: () => call({ id: runId, action: 'rework-from', stage: stage.stage, slot: stage.slot ?? undefined }, key, 'human', '已从这里返工（返工前 / 后对照见下方历史）') }, '从这里返工'))
               : null)
         }))
     }

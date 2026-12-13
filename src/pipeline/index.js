@@ -262,6 +262,8 @@ export class RunPipeline {
     // 不能在库里留下一条没人用的孤儿配方（复审第 10 轮抓到的残留）。
     const forcedBatch = forcedFlow !== null && hasForcedBatch ? this.store.getBatch(input.batchId) : null
     if (forcedBatch !== null) await this.#verifyBatchAssets(forcedBatch)
+    // 只给流程版本（不指定历史批次）时，也要在建任何东西之前确认所选原图能读。
+    if (forcedFlow !== null && forcedBatch === null) await this.#verifySelectedAssets(resolvedSlots)
     const recipe = await this.store.addRecipe({
       id: this.newId('recipe'),
       slots: resolvedSlots,
@@ -300,6 +302,35 @@ export class RunPipeline {
       assets: batch.assets,
     })
     return { run, recipe, steps: this.stepsFor(recipe), flowVersion, batch }
+  }
+
+  /**
+   * 只指定流程版本（不带历史批次）时的素材前置校验：写配方 / 建批次 / 建 Run **之前**确认原图能读。
+   *
+   * 为什么不能等 `#snapshotOf`：那里读不到文件会退化成「元信息指纹」继续建单，
+   * 于是「原图被移走」这种情况会悄悄生成一条 queued 记录（复审第 11 轮抓到的差异）。
+   * @param {Record<string, string>} resolvedSlots
+   * @returns {Promise<void>}
+   */
+  async #verifySelectedAssets(resolvedSlots) {
+    for (const [slot, assetId] of Object.entries(resolvedSlots)) {
+      const asset = this.store.getAsset(assetId)
+      if (asset.archived === true) {
+        throw new OutfitError('asset-archived', `素材「${asset.fileName ?? assetId}」已归档，不能拿来建记录`, { assetId, slot })
+      }
+      const fileName = asset.files?.original
+      if (typeof fileName !== 'string' || fileName === '') {
+        throw new OutfitError('asset-missing', `素材「${asset.fileName ?? assetId}」没有原图文件`, { assetId, slot })
+      }
+      const bytes = await readFile(join(this.store.assetDir(assetId), fileName)).catch(() => null)
+      if (bytes === null) {
+        throw new OutfitError(
+          'asset-missing',
+          `素材「${asset.fileName ?? assetId}」的原图读不到（可能被移走或删了），先恢复它再重跑`,
+          { assetId, slot },
+        )
+      }
+    }
   }
 
   /**

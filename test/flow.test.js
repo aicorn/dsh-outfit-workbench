@@ -5,7 +5,7 @@
  * 否则「同一流程跨 100 件商品」和「同一商品跨流程」永远算不清。
  */
 import assert from 'node:assert/strict'
-import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -261,6 +261,46 @@ test('历史批次素材被换过：拒绝重跑，且不留孤儿配方 / Run /
     await world.pipeline.start(replay.run.id)
     await world.pipeline.whenSettled(replay.run.id)
     assert.equal(world.store.getRun(replay.run.id).status, 'succeeded')
+  } finally {
+    await world.close()
+  }
+})
+test('只指定流程版本、不指定批次：原图缺失时拒绝，且不建配方 / 批次 / Run', async () => {
+  const world = await createWorld({ scenario: 'all-good' })
+  try {
+    const { run } = await world.runOnce()
+    const flowId = run.flowVersionId
+    const slots = { 'person.face': world.slots['person.face'], 'person.pose': world.slots['person.pose'], 'product.outer': world.slots['product.outer'], 'product.top': world.slots['product.top'] }
+
+    // 把一张商品原图挪走（读不到）
+    const asset = world.store.getAsset(world.slots['product.top'])
+    const originalPath = join(world.store.assetDir(asset.id), asset.files.original)
+    await rename(originalPath, `${originalPath}.moved`)
+
+    const recipesBefore = Object.keys(world.store.index.recipes).length
+    const batchesBefore = world.store.listBatches().length
+    const runsBefore = world.store.listRuns({ includeArchived: true }).length
+    const startedBefore = world.queue.stats().started
+
+    await assert.rejects(
+      () => world.pipeline.createRun({ slots, flowVersionId: flowId }),
+      (error) => error.code === 'asset-missing',
+    )
+    assert.equal(Object.keys(world.store.index.recipes).length, recipesBefore, '不许建配方')
+    assert.equal(world.store.listBatches().length, batchesBefore, '不许建批次')
+    assert.equal(world.store.listRuns({ includeArchived: true }).length, runsBefore, '不许建 Run')
+    assert.equal(world.queue.stats().started, startedBefore, '不许发上游请求')
+
+    // 恢复原图后：用指定流程版本正常建 Run，并绑定与所选素材一致的批次
+    await rename(`${originalPath}.moved`, originalPath)
+    const created = await world.pipeline.createRun({ slots, flowVersionId: flowId })
+    assert.equal(created.run.flowVersionId, flowId, '要用指定的流程版本')
+    assert.ok(created.batch, '要生成批次')
+    const batchSlots = Object.fromEntries(created.batch.assets.map((entry) => [entry.slot, entry.assetId]))
+    assert.deepEqual(batchSlots, slots, '批次要和所选素材一致')
+    await world.pipeline.start(created.run.id)
+    await world.pipeline.whenSettled(created.run.id)
+    assert.equal(world.store.getRun(created.run.id).status, 'succeeded')
   } finally {
     await world.close()
   }

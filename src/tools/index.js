@@ -15,7 +15,7 @@ import { join } from 'node:path'
 import { MOCK_CHANNEL_ID, findModel } from '../domain/channel.js'
 import { ASPECTS } from '../domain/recipe.js'
 import { MAX_CANDIDATES, RUNS_DIR, REWORK_LIMIT, SLOT_LABELS } from '../pipeline/index.js'
-import { redactForBlind, weeklyReport } from '../pipeline/evaluate.js'
+import { redactDiagnosisOnly, weeklyReport } from '../pipeline/evaluate.js'
 import { mondayOf } from '../routes/evaluate.js'
 import { resolveSlots, slotText } from './resolve.js'
 
@@ -570,7 +570,7 @@ export function createOutfitTools(deps) {
       } catch (error) {
         return { ok: false, runId, status: '', done: false, candidateCount: 0, text: humanError(error) }
       }
-      const described = describeRun(redactForBlind(detail), dataDir)
+      const described = describeRun(redactDiagnosisOnly(detail), dataDir)
       return {
         ok: true,
         runId,
@@ -584,7 +584,7 @@ export function createOutfitTools(deps) {
 
   const reviewStage = {
     name: 'outfit_review_stage',
-    description: '用已配置的视觉评审模型对一次阶段产物评 1 至 5 分并记录缺陷定位（类型 / 首次出现阶段 / 依据 / 返工建议）。stageId 与 artifactId 从 outfit_get_run 获取；返回值只说「评分已完成」，分数不会回给你（盲评）。',
+    description: '用已配置的视觉评审模型对一次阶段产物评 1 至 5 分并记录缺陷定位（类型 / 首次出现阶段 / 依据 / 返工建议）。stageId 与 artifactId 从 outfit_get_run 获取；日常阶段评价会直接把分数与依据返回给你（同素材 A/B 实验仍按盲评）。',
     parameters: {
       runId: { type: 'string', required: true, description: '生成记录 id' },
       stageId: { type: 'string', required: true, description: '具体一次阶段尝试的 id' },
@@ -596,9 +596,13 @@ export function createOutfitTools(deps) {
     blank: { ok: false, rated: false, text: '' },
     async run(args) {
       const pipeline = await getPipeline()
-      // 盲评：agent 自己也不该看到结论，否则它会拿着分数去猜人工会怎么评。
-      await pipeline.rateStage(args.runId, args.stageId, { source: 'agent', artifactId: args.artifactId })
-      return { ok: true, rated: true, text: '评分已完成；人工提交自己的评分后才揭晓两方结论（盲评）。' }
+      // 日常阶段评价：结果直接返回（两并列区域里的 Agent 一侧就是这么来的）；A/B 实验另有盲评路径。
+      const rating = await pipeline.rateStage(args.runId, args.stageId, { source: 'agent', artifactId: args.artifactId })
+      const finding = rating.finding ?? null
+      const defect = finding === null || finding.defectType === 'none'
+        ? '缺陷：无'
+        : `缺陷：${finding.defectType} · 首次出现 ${finding.defectStage}${finding.confidence === 'uncertain' ? '（不确定）' : ''}`
+      return { ok: true, rated: true, text: [`Agent 评分 ${rating.score}/5 · ${rating.note}`, defect, finding?.reworkSuggestion ? `返工建议：${finding.reworkSuggestion}` : ''].filter(Boolean).join('\n') }
     },
   }
 
@@ -620,7 +624,7 @@ export function createOutfitTools(deps) {
     async run(args) {
       const pipeline = await getPipeline()
       const diagnosis = await pipeline.diagnose(args.runId)
-      const safe = redactForBlind(pipeline.detail(args.runId))
+      const safe = redactDiagnosisOnly(pipeline.detail(args.runId))
       const pending = safe.pendingDiagnosisStages ?? []
       if (pending.length > 0) {
         return {

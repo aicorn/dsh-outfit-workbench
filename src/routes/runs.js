@@ -24,7 +24,7 @@ import {
   writeJson,
 } from '../http.js'
 import { sniffImageMime } from '../domain/image.js'
-import { redactForBlind } from '../pipeline/evaluate.js'
+import { redactDiagnosisOnly } from '../pipeline/evaluate.js'
 
 /** 扩展名 → MIME（字节仍以文件头为准）。 */
 const MIME_BY_EXT = Object.freeze({ png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' })
@@ -55,7 +55,7 @@ export const RUN_ACTIONS = Object.freeze([
 /**
  * 给面板用的记录形态：补上「每段产物 URL」与「第几件」这类展示信息。
  *
- * **所有 agent 结论都必须先过 `redactForBlind`**：没揭晓的分数 / 依据 / 定位 / 诊断
+ * **日常阶段评价不藏东西**：Agent 与人工两块各自独立、都能立刻读到（只有全流程诊断还保留两级揭晓）。
  * 在这里就被抹掉，前端看不见、网络面板也看不见。
  *
  * @param {any} detail
@@ -69,7 +69,7 @@ export function publicRunDetail(detail, options = {}) {
     const file = relPath.split('/').pop() ?? relPath
     return `${base}?id=${encodeURIComponent(detail.run.id)}&file=${encodeURIComponent(file)}`
   }
-  const safe = options.reveal === true ? detail : redactForBlind(detail)
+  const safe = options.reveal === true ? detail : redactDiagnosisOnly(detail)
   return {
     ...safe,
     run: { ...safe.run, ...summarizeRun(safe) },
@@ -237,18 +237,20 @@ export function makeRunRoutes(deps) {
           finding: body?.finding,
         })
         if (action === 'review-stage') {
-          // Agent 评分只回「评分已完成」：连 agent 自己也不该看到结论（否则它会去猜）。
-          writeJson(res, 200, { ok: true, rated: true, stageId, artifactId: rating.artifactId })
+          // 日常阶段评价：Agent 结果保存后立即可读（面板左侧直接显示分 / 依据 / 缺陷 / 建议）。
+          // 盲评只在「同素材新旧版本 A/B 实验」里生效，那是另一条路径（publicExperiment）。
+          writeJson(res, 200, { ok: true, rated: true, stageId, rating })
           return
         }
-        // 人工评分提交后，只揭晓**这一个候选**。
+        // 人工评价独立提交：回这一张候选的完整评价（含已有的 Agent 项），面板右侧立刻显示。
         const detail = pipeline.detail(id)
-        const revealed = redactForBlind(detail).history
+        const ratings = detail.history
           .find((stage) => stage.id === stageId)?.ratings
           ?.filter((item) => item.artifactId === rating.artifactId) ?? []
-        writeJson(res, 200, { ok: true, rating, revealedRatings: revealed })
+        writeJson(res, 200, { ok: true, rating, ratings })
         return
       }
+
       if (action === 'verdict-stage') {
         const stageId = bodyText(body, 'stageId', { required: true, max: 120 })
         const decision = await pipeline.verdict(id, stageId, {
@@ -274,7 +276,7 @@ export function makeRunRoutes(deps) {
       }
       if (action === 'diagnose') {
         await pipeline.diagnose(id)
-        const safe = redactForBlind(pipeline.detail(id))
+        const safe = redactDiagnosisOnly(pipeline.detail(id))
         writeJson(res, 200, {
           ok: true,
           diagnosed: true,

@@ -17,6 +17,7 @@ import {
   metricsOf,
   pendingDiagnosisStages,
   redactForBlind,
+  redactDiagnosisOnly,
   revealExperiment,
   weeklyReport,
 } from '../src/pipeline/evaluate.js'
@@ -113,50 +114,52 @@ test('主线：外套起初正确、加上装后消失 → 定位 P2 上装第 1
   }
 })
 
-test('盲评：人工首评前，详情 / 列表摘要 / 工具文本都拿不到 agent 结论', async () => {
+test('日常阶段评价：Agent 结果保存后立刻可读，人工评价独立可评', async () => {
   const world = await createWorld({ scenario: 'all-good' })
   try {
     const { run, detail } = await world.runOnce()
     const p1 = detail.history.find((stage) => stage.stage === 'P1')
-    await world.pipeline.rateStage(run.id, p1.id, { source: 'agent' })
+    const rated = await world.pipeline.rateStage(run.id, p1.id, { source: 'agent' })
+    assert.equal(rated.score, 4)
+    assert.equal(rated.finding.defectType, 'none', 'Agent 要同时给缺陷定位')
 
-    const safe = redactForBlind(world.pipeline.detail(run.id))
-    const safeP1 = safe.history.find((stage) => stage.id === p1.id)
-    assert.equal(safeP1.ratings.filter((item) => item.source === 'agent').length, 0, '未揭晓：agent 项被移除')
-    assert.equal(safeP1.agentRated, true, '但会告诉你「已经评过」')
-    assert.equal(safe.review, undefined)
+    // 详情出口：Agent 项原样可见（日常评价不盲评）
+    const view = redactDiagnosisOnly(world.pipeline.detail(run.id))
+    const stageView = view.history.find((stage) => stage.id === p1.id)
+    const agentItems = stageView.ratings.filter((item) => item.source === 'agent')
+    assert.equal(agentItems.length, 1, 'Agent 结果保存后即可读')
+    assert.equal(agentItems[0].score, 4)
+    assert.ok(agentItems[0].note.length > 0, '要带评分依据')
 
-    // 人工首评提交后：只揭晓这一张
+    // 人工评价独立提交，不依赖 Agent 是否评过
     await world.pipeline.rateStage(run.id, p1.id, { source: 'human', score: 4, note: '还行' })
-    const revealed = redactForBlind(world.pipeline.detail(run.id)).history.find((stage) => stage.id === p1.id)
-    assert.equal(revealed.ratings.filter((item) => item.source === 'agent').length, 1, '首评后揭晓该候选')
+    const afterHuman = redactDiagnosisOnly(world.pipeline.detail(run.id)).history.find((stage) => stage.id === p1.id)
+    assert.equal(afterHuman.ratings.filter((item) => item.source === 'human').length, 1)
+    assert.equal(afterHuman.ratings.filter((item) => item.source === 'agent').length, 1, '两边都在')
   } finally {
     await world.close()
   }
 })
 
-test('按候选独立揭晓：count=2 只评第 1 张，第 2 张仍是盲的', async () => {
+test('两张候选各自保存评价：一张只 Agent、一张只人工，互不影响', async () => {
   const world = await createWorld({ scenario: 'all-good' })
   try {
     const { run, detail } = await world.runOnce({ count: 2, withEnv: true })
     const p3 = detail.history.find((stage) => stage.stage === 'P3')
     const artifacts = world.pipeline.artifactsOf(p3)
     assert.equal(artifacts.length, 2, '两件候选都要记在段上')
+    // 第 1 张只做 Agent 评审；第 2 张只做人工评价
     await world.pipeline.rateStage(run.id, p3.id, { source: 'agent', artifactId: artifacts[0].artifactId })
-    await world.pipeline.rateStage(run.id, p3.id, { source: 'human', score: 4, artifactId: artifacts[0].artifactId })
-    const safe = redactForBlind(world.pipeline.detail(run.id)).history.find((stage) => stage.id === p3.id)
-    const first = safe.ratings.filter((item) => item.artifactId === artifacts[0].artifactId)
-    const second = safe.ratings.filter((item) => item.artifactId === artifacts[1].artifactId)
-    assert.equal(first.filter((item) => item.source === 'agent').length, 1, '第 1 张揭晓')
-    assert.equal(second.filter((item) => item.source === 'agent').length, 0, '第 2 张仍隐藏')
-    assert.deepEqual(safe.revealedArtifacts, [artifacts[0].artifactId])
-    // 段内不是全部揭晓 → 段级摘要（P4 结论）也不给
-    assert.equal(safe.review?.verdict ?? null, null)
+    await world.pipeline.rateStage(run.id, p3.id, { source: 'human', score: 2, artifactId: artifacts[1].artifactId })
+    const view = redactDiagnosisOnly(world.pipeline.detail(run.id)).history.find((stage) => stage.id === p3.id)
+    const first = view.ratings.filter((item) => item.artifactId === artifacts[0].artifactId)
+    const second = view.ratings.filter((item) => item.artifactId === artifacts[1].artifactId)
+    assert.deepEqual(first.map((item) => item.source), ['agent'], '第 1 张只有 Agent 评价')
+    assert.deepEqual(second.map((item) => item.source), ['human'], '第 2 张只有人工评价')
   } finally {
     await world.close()
   }
 })
-
 test('首评锁定：同一候选改分只追加，一致率仍用首评', async () => {
   const world = await createWorld({ scenario: 'all-good' })
   try {

@@ -156,7 +156,22 @@ test('生成记录接口：新建 → 列表 → 详情 → 产物图', async ()
       // Agent 评图必须同时给「分 + 缺陷类型 + 首次出现阶段 + 依据 + 返工建议」，缺一项就拒收。
       return Response.json({ choices: [{ message: { content: JSON.stringify({ score: 4, note: '款式一致', defectType: 'none', defectStage: 'unknown', evidence: '上装与商品图一致', reworkSuggestion: '不需要返工', confidence: 'certain' }) } }] })
     }
-    const ratings = await Promise.all([rate('rate-stage', { score: 2, note: '袖口失真' }), rate('review-stage')])
+    // 日常阶段评价：Agent 结果保存后立刻回给面板（左侧区域直接显示分 / 依据 / 缺陷 / 建议）。
+    const agentOnly = await rate('review-stage')
+    assert.equal(agentOnly.statusCode, 200, agentOnly.text)
+    assert.equal(agentOnly.json.rated, true)
+    assert.equal(agentOnly.json.rating.score, 4, 'Agent 评分要立刻可读')
+    assert.equal(agentOnly.json.rating.finding.defectType, 'none')
+    // 详情接口同样可读（不再按盲评隐藏）
+    const visible = await h.call(RUN_PATH, { url: RUN_PATH + '?id=' + encodeURIComponent(runId) })
+    assert.equal(visible.statusCode, 200)
+    const visibleStage = visible.json.detail.history.find((stage) => stage.id === stageId)
+    assert.equal(visibleStage.ratings.filter((item) => item.source === 'agent').length, 1, '详情里要能看到 Agent 评价')
+
+    const human = await rate('rate-stage', { score: 2, note: '袖口失真' })
+    assert.equal(human.statusCode, 200, human.text)
+    assert.equal(human.json.ratings.filter((item) => item.source === 'human').length, 1)
+    const ratings = [human, agentOnly]
     for (const response of ratings) assert.equal(response.statusCode, 200, response.text)
     const persisted = (await openStore({ dir: h.dir })).getStageRun(stageId).ratings
     assert.deepEqual(persisted.map(r => [r.source, r.score]).sort(), [['agent', 4], ['human', 2]])

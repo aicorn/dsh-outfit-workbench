@@ -13,7 +13,7 @@
 | `outfit_create_run` | 建生成记录并开跑（默认**不等**结果，返回 runId）；缺件不硬跑、渠道不支持换装在建记录前就拒绝 |
 | `outfit_get_run` | 状态 / 每段产物 / 调用与缓存次数 / 评审分 / 候选图绝对路径 |
 | `outfit_rerun_stage` | 只重跑某一段（P2 要带 slot），后面各段跟着重算 |
-| `outfit_review_stage` | 按 stageId + artifactId 对某个候选调用视觉评审，保存 1–5 分 + 缺陷定位（类型 / 首次出现阶段 / 依据 / 返工建议）；**只回「评分已完成」**（盲评） |
+| `outfit_review_stage` | 按 stageId + artifactId 对某个候选调用视觉评审，保存 1–5 分 + 缺陷定位（类型 / 首次出现阶段 / 依据 / 返工建议）；日常评价直接回分数与缺陷定位（A/B 实验仍盲评） |
 | `outfit_diagnose_run` | 全流程诊断：按顺序看完 P1→每件换装→P3，定位缺陷首次出现；受两级揭晓约束 |
 | `outfit_weekly_review` | 只读本周九项指标与高频问题（零调用） |
 | `outfit_propose_experiment` | 给一个「只改一处」的优化方案**草稿**（不建实验、不花钱） |

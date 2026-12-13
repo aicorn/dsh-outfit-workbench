@@ -140,6 +140,26 @@ export function isRevealed(stage, artifactId) {
 }
 
 /**
+ * **日常阶段评价**的出口视图：Agent 与人工两块各自独立、都能立刻读到。
+ *
+ * 只有**全流程诊断**还保留两级揭晓（诊断是 Run 级结论，要等覆盖段都裁决完才给内容）；
+ * 候选评分与 P4 结论不再隐藏——这是「两张并列区域、各自提交各自显示」的口径。
+ *
+ * @param {any} detail 流水线 `detail()` 的结果
+ * @returns {any}
+ */
+export function redactDiagnosisOnly(detail) {
+  if (detail === null || typeof detail !== 'object') return detail
+  const pendingStages = pendingDiagnosisStages(detail)
+  const diagnosis = detail.diagnosis === null || detail.diagnosis === undefined
+    ? null
+    : pendingStages.length === 0
+      ? detail.diagnosis
+      : { available: true, diagnosed: true, pendingStages, defectType: null, defectStage: null, evidence: '', likelyCause: '', reworkSuggestion: '', confidence: null, blinded: true }
+  return { ...detail, diagnosis, pendingDiagnosisStages: pendingStages }
+}
+
+/**
  * **脱敏**：把一份详情里所有未揭晓的 agent 结论抹掉。
  *
  * - 候选级：`ratings` 只留人工项，agent 项压成 `agentRated:true`；

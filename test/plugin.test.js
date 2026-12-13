@@ -259,17 +259,30 @@ test('plugin: 渠道页签的组件能在假 React 里渲染出来（不崩、�
     assert.ok(texts.some((text) => text.includes('本周')), '复盘页要有本周指标块')
     assert.ok(texts.some((text) => text.includes('对照实验')), '复盘页要有对照实验块')
 
-    // 阶段评分卡：只有 agent 评过、人工还没评时，必须只说「提交后揭晓」（盲评）。
+    // 阶段评价卡：Agent / 人工两个并列区域；Agent 结果保存后立刻显示分、依据、缺陷与返工建议。
     texts.length = 0
     render(React.createElement(StageRating, {
-      stage: { id: 'stage-1', stage: 'P2', slot: 'product.top', attemptNo: 1, inputAssetIds: [], outputUrl: '/api/outfit/run-file?id=r1&file=a.png', agentRated: true, ratings: [], artifacts: [{ artifactId: 'stage-1#1', url: '/api/outfit/run-file?id=r1&file=a.png', ratings: [], decisions: [] }] },
+      stage: {
+        id: 'stage-1', stage: 'P2', slot: 'product.top', attemptNo: 1, inputAssetIds: [],
+        outputUrl: '/api/outfit/run-file?id=r1&file=a.png',
+        ratings: [],
+        artifacts: [{
+          artifactId: 'stage-1#1', url: '/api/outfit/run-file?id=r1&file=a.png', decisions: [],
+          ratings: [{ source: 'agent', score: 2, note: '外套没了', model: 'vision-x', artifactId: 'stage-1#1', finding: { defectType: 'garment_gone', defectStage: 'P2', evidence: '外套消失', reworkSuggestion: '从这一轮返工', confidence: 'certain' } }],
+        }],
+      },
       runId: 'r1',
       ready: true,
       onChanged: () => {},
       onZoom: () => {},
     }))
-    assert.ok(texts.some((text) => text.includes('提交你的评分后揭晓')), '盲评：提交前不显示 agent 结论')
-
+    assert.ok(texts.some((text) => text.includes('Agent 评价')), '要有 Agent 评价区')
+    assert.ok(texts.some((text) => text.includes('人工评价')), '要有人工评价区')
+    assert.ok(texts.some((text) => text.includes('2/5')), 'Agent 分数立刻可见')
+    assert.ok(texts.some((text) => text.includes('依据：外套没了')), '要显示评分依据')
+    assert.ok(texts.some((text) => text.includes('已有衣物被吃掉')), '要显示缺陷类型')
+    assert.ok(texts.some((text) => text.includes('返工建议：从这一轮返工')), '要显示返工建议')
+    assert.equal(texts.some((text) => text.includes('提交你的评分后揭晓')), false, '日常阶段评价不再要求先提交人工评分')
     // 生图主窗：有渠道快照时，舞台占位 + 右侧控制栏都在（含「出图」按钮与参考图上限提示）
     render(React.createElement(GeneratePanel, { initialSnapshot: snapshot }))
     assert.ok(texts.includes('出图'), '主窗要有出图按钮')
@@ -745,7 +758,7 @@ test('plugin: 阶段评图 / 诊断有等待态与防重复，按候选独立反
     calls[0].resolve(okResponse())
     await flush()
     rerender()
-    assert.ok(texts.some((text) => text.includes('本次评审已保存，提交人工评分后揭晓')), '成功后给完成反馈')
+    assert.ok(texts.some((text) => text.includes('本次评审已保存（左侧已更新）')), '成功后给完成反馈')
     assert.ok(texts.some((text) => text.includes('Agent 评审中…')), '第 2 个候选还在等待（状态互不影响）')
     // 盲评：没有人工评分时，界面上不出现 Agent 分数
     assert.equal(texts.some((text) => /Agent · .*\/5/.test(text)), false, '人工没评分前不显示 Agent 分数')

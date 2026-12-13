@@ -402,9 +402,11 @@ export async function appendExperimentPairs({ store, pipeline, experiment, extra
   try {
     for (let index = 0; index < extra; index += 1) {
       const create = (flowVersionId) => pipeline.createRun({ slots, flowVersionId, batchId: batch.id })
+      // **每条 Run 一建好就立刻登记**：B 版创建失败时，A 版也要能被清理掉（故障注入抓到过一条残留）。
       const a = await create(experiment.versionA)
+      createdRunIds.push(a.run.id)
       const b = await create(experiment.versionB)
-      createdRunIds.push(a.run.id, b.run.id)
+      createdRunIds.push(b.run.id)
       pairs.push({ aRunId: a.run.id, bRunId: b.run.id })
     }
     // ② 再在**同一次原子更新**里按库里的最新状态复核（并发时以前一次读到的状态为准会丢更新）：

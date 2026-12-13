@@ -690,6 +690,62 @@ test('追加被拒：不留下 Run 草稿、不加配对、不发请求（三条
     await world.close()
   }
 })
+
+test('追加配对建 Run 中途失败：A 版草稿与孤儿配方一起清理（故障注入）', async () => {
+  const world = await createWorld({ scenario: 'all-good' })
+  try {
+    const { run } = await world.runOnce()
+    const id = 'exp-partial-fail'
+    await world.store.addExperiment({
+      id,
+      kind: 'pair',
+      batchId: run.batchId,
+      versionA: run.flowVersionId,
+      versionB: run.flowVersionId,
+      hypothesis: '',
+      primaryChange: 'prompts.P2',
+      targetMetric: '',
+      budgetRequests: { image: 60, review: 40 },
+      requestsUsed: { image: 0, review: 0 },
+      reps: 1,
+      pairs: [{ index: 1, aRunId: run.id, bRunId: run.id }],
+      seed: 'private-seed',
+      order: { 1: 'a' },
+      status: 'voting',
+      votes: [],
+      decision: null,
+      createdAt: '2026-12-13T00:00:00.000Z',
+    })
+    const runsBefore = world.store.listRuns({ includeArchived: true }).length
+    const recipesBefore = Object.keys(world.store.index.recipes).length
+    const startedBefore = world.queue.stats().started
+
+    // 故障注入：第二次 createRun（B 版）失败，A 版已经建成功
+    const original = world.pipeline.createRun.bind(world.pipeline)
+    let calls = 0
+    world.pipeline.createRun = async (...args) => {
+      calls += 1
+      if (calls === 2) throw new Error('注入：B 版创建失败')
+      return original(...args)
+    }
+    try {
+      await assert.rejects(
+        () => appendExperimentPairs({ store: world.store, pipeline: world.pipeline, experiment: world.store.getExperiment(id), extra: 1 }),
+        /注入：B 版创建失败/,
+      )
+    } finally {
+      world.pipeline.createRun = original
+    }
+
+    assert.equal(calls, 2, 'A 建成功、B 失败')
+    assert.equal(world.store.listRuns({ includeArchived: true }).length, runsBefore, 'A 版草稿不许残留')
+    assert.equal(Object.keys(world.store.index.recipes).length, recipesBefore, '孤儿配方要一起清理')
+    assert.equal(world.store.getExperiment(id).pairs.length, 1, '不许新增配对')
+    assert.equal(world.queue.stats().started, startedBefore, '不许发上游请求')
+  } finally {
+    await world.close()
+  }
+})
 test('追加配对的动作只定义一次（防止重复分支里有一支永远不执行）', () => {
   assert.equal(EVALUATE_ACTIONS.filter((action) => action === 'experiment.append').length, 1)
 })

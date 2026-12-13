@@ -368,6 +368,9 @@ P2 · 上装 · 第 1 次                    [产物图]  [上一轮穿搭]  [�
   - 测试 **175 passed / 0 failed**；新增 evaluate 16 条、flow 9 条；既有 150 条（含原有 pipeline / tools / runs-routes / plugin）全绿
   - `demo-evaluate.mjs` 退出码 0，输出包含：定位 `P2 · 上装 · 第 1 次`；`人工 2/5 需返工 → 返工后 4/5`；九项指标；3 对「探索性结论，待验证」→ 8 对「样本充分（不构成统计显著）」；采纳 `flow-2`；旧版本 + 原批次重跑 `P2 提示词来自快照 = true`
   - 路由级盲评：`GET /api/outfit/run` 原始响应在人工首评前不含 agent 分数；`review-stage` 不回分数
+  - **单独复跑全量（复审第 12 轮要求，提交 e8e1beb，未与 demo/其它测试并行）**：`node --test --test-concurrency=1 test/*.test.js` → **tests 185 / pass 185 / fail 0 / cancelled 0 / skipped 0**，用时 49.3s，退出码 0（完整日志留在任务临时目录 `full-e8e1beb.log`）。
+  - **单独复跑 tools（含「建记录 → 查进度 → 归档」）**：`node --test --test-concurrency=1 test/tools.test.js` → **tests 23 / pass 23 / fail 0**，用时 7.6s；该用例本身 892ms，用例内等待上限 8000ms（约 9 倍余量），未出现等待超时；记录跑到 succeeded 并完成归档。
+  - 结论：复审提到的「等待超时 / tools not-found」在独立复跑（e8e1beb）中均未复现，无代码改动；上两轮全量也都是 184/185 全绿。
 - **反向验证（改坏了什么、哪条验收发现）**
   - 一开始把 `garmentOrder` 按「这一单选了哪几件」过滤进快照 → `test/flow.test.js`「换素材只多一个批次」立刻红（会为每件商品生成新流程版本）。改成固定顺序后绿；这正是本轮第 3 条意见要防的问题。
   - 写「原样重跑」用例时把 `prompts/p2-garment.md` 改坏 → 发现测试污染了仓库模板（已 `git checkout` 还原，并改成复制到临时目录）；顺带证明了「强制旧版本重跑不读当前模板」的路径确实成立（`createRun` 在指定版本+批次时不再加载 prompts/）。

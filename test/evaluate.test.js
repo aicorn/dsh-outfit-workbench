@@ -630,6 +630,66 @@ test('旧实验追加配对：先固化已有左右顺序、再换私有种子�
     await world.close()
   }
 })
+
+test('追加被拒：不留下 Run 草稿、不加配对、不发请求（三条拒绝路径）', async () => {
+  const world = await createWorld({ scenario: 'all-good' })
+  try {
+    const { run } = await world.runOnce()
+    const id = 'exp-reject'
+    await world.store.addExperiment({
+      id,
+      kind: 'pair',
+      batchId: run.batchId,
+      versionA: run.flowVersionId,
+      versionB: run.flowVersionId,
+      hypothesis: '',
+      primaryChange: 'prompts.P2',
+      targetMetric: '',
+      budgetRequests: { image: 5, review: 5 },
+      requestsUsed: { image: 5, review: 0 },
+      reps: 1,
+      pairs: [{ index: 1, aRunId: run.id, bRunId: run.id }],
+      seed: 'private-seed',
+      order: { 1: 'a' },
+      status: 'voting',
+      votes: [],
+      decision: null,
+      createdAt: '2026-12-13T00:00:00.000Z',
+    })
+    const runsBefore = world.store.listRuns({ includeArchived: true }).length
+    const startedBefore = world.queue.stats().started
+    const expectNoDraft = () => {
+      assert.equal(world.store.listRuns({ includeArchived: true }).length, runsBefore, '不许留下 Run 草稿')
+      assert.equal(world.store.getExperiment(id).pairs.length, 1, '不许新增配对')
+      assert.equal(world.queue.stats().started, startedBefore, '不许发上游请求')
+    }
+
+    // ① 补额低于已用
+    await assert.rejects(
+      () => appendExperimentPairs({ store: world.store, pipeline: world.pipeline, experiment: world.store.getExperiment(id), extra: 1, budgetRequests: { image: 1 } }),
+      /不能低于已用/,
+    )
+    expectNoDraft()
+
+    // ② 超过配对上限
+    await world.store.patchExperiment(id, { reps: 19 })
+    await assert.rejects(
+      () => appendExperimentPairs({ store: world.store, pipeline: world.pipeline, experiment: world.store.getExperiment(id), extra: 2 }),
+      /1 至 20/,
+    )
+    expectNoDraft()
+
+    // ③ 实验已裁决
+    await world.store.patchExperiment(id, { reps: 1, decision: { verdict: 'rejected', reason: '演示', at: '2026-12-13T00:00:00.000Z' } })
+    await assert.rejects(
+      () => appendExperimentPairs({ store: world.store, pipeline: world.pipeline, experiment: world.store.getExperiment(id), extra: 1 }),
+      /已经裁决/,
+    )
+    expectNoDraft()
+  } finally {
+    await world.close()
+  }
+})
 test('追加配对的动作只定义一次（防止重复分支里有一支永远不执行）', () => {
   assert.equal(EVALUATE_ACTIONS.filter((action) => action === 'experiment.append').length, 1)
 })

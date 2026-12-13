@@ -392,37 +392,70 @@ function allPairsReviewed(experiment, runs) {
 }
 
 export async function appendExperimentPairs({ store, pipeline, experiment, extra, budgetRequests }) {
+  // ① 先用当前状态做一次快速校验：**不通过就在创建任何记录之前失败**（不留草稿）。
+  validateAppend(experiment, extra, budgetRequests)
   const batch = store.getBatch(experiment.batchId)
   const slots = Object.fromEntries(batch.assets.map(entry => [entry.slot, entry.assetId]))
   const pairs = []
-  for (let index = 0; index < extra; index += 1) {
-    const create = (flowVersionId) => pipeline.createRun({ slots, flowVersionId, batchId: batch.id })
-    const a = await create(experiment.versionA)
-    const b = await create(experiment.versionB)
-    pairs.push({ aRunId: a.run.id, bRunId: b.run.id })
-  }
-  // 所有改动都放进**同一次原子更新**：预算按库里最新的额度与已用次数校验，
-  // 并只合并本次明确提交的额度项——两笔并发补额不会互相覆盖。
-  const updated = await store.patchExperiment(experiment.id, current => {
-    if (current.decision || current.reps + extra > 20) throw new RequestError('bad-field', 409, '实验已经裁决或超过配对上限')
-    const indexes = pairs.map((_, i) => current.reps + i + 1)
-    const budget = mergeBudget(current, budgetRequests)
-    const seeded = ensurePrivateOrder(current, indexes)
-    return {
-      status: 'voting',
-      pairs: [...current.pairs, ...pairs.map((pair, i) => ({ ...pair, index: indexes[i] }))],
-      reps: current.reps + extra,
-      seed: seeded.seed,
-      order: seeded.order,
-      budgetRequests: budget,
-      revealedAt: null,
+  const createdRunIds = []
+  let committed = false
+  try {
+    for (let index = 0; index < extra; index += 1) {
+      const create = (flowVersionId) => pipeline.createRun({ slots, flowVersionId, batchId: batch.id })
+      const a = await create(experiment.versionA)
+      const b = await create(experiment.versionB)
+      createdRunIds.push(a.run.id, b.run.id)
+      pairs.push({ aRunId: a.run.id, bRunId: b.run.id })
     }
-  })
-  for (const pair of pairs) {
-    await pipeline.start(pair.aRunId)
-    await pipeline.start(pair.bRunId)
+    // ② 再在**同一次原子更新**里按库里的最新状态复核（并发时以前一次读到的状态为准会丢更新）：
+    //    预算按最新额度与已用次数校验、顺序/种子按最新 pairs 计算。
+    const updated = await store.patchExperiment(experiment.id, current => {
+      validateAppend(current, extra, budgetRequests, { status: 409 })
+      const indexes = pairs.map((_, i) => current.reps + i + 1)
+      const budget = mergeBudget(current, budgetRequests)
+      const seeded = ensurePrivateOrder(current, indexes)
+      return {
+        status: 'voting',
+        pairs: [...current.pairs, ...pairs.map((pair, i) => ({ ...pair, index: indexes[i] }))],
+        reps: current.reps + extra,
+        seed: seeded.seed,
+        order: seeded.order,
+        budgetRequests: budget,
+        revealedAt: null,
+      }
+    })
+    committed = true
+    for (const pair of pairs) {
+      await pipeline.start(pair.aRunId)
+      await pipeline.start(pair.bRunId)
+    }
+    return updated
+  } catch (error) {
+    // ③ 没提交进实验就失败了：把刚建的草稿清掉（0 条新记录 / 0 次上游调用）。
+    if (!committed) {
+      for (const runId of createdRunIds) {
+        try { await store.removeRun(runId) } catch { /* 清理失败不掩盖原始错误 */ }
+      }
+    }
+    throw error
   }
-  return updated
+}
+
+/**
+ * 追加配对的准入校验（创建记录之前先跑一次，原子更新里再跑一次）。
+ * @param {any} experiment 当前实验
+ * @param {number} extra 追加对数
+ * @param {{ image?: number, review?: number }|null} budgetRequests 本次补额（可空）
+ * @param {{ status?: number }} [options] 原子复核时用 409（别人可能刚裁决）
+ */
+export function validateAppend(experiment, extra, budgetRequests, options = {}) {
+  const status = options.status ?? 400
+  if (experiment?.decision !== null && experiment?.decision !== undefined) {
+    throw new RequestError('bad-field', status, '实验已经裁决，不能再追加配对')
+  }
+  if (!Number.isInteger(extra) || extra < 1) throw new RequestError('bad-field', 400, '追加配对数须为 ≥1 的整数')
+  if ((experiment?.reps ?? 0) + extra > 20) throw new RequestError('bad-field', status, '总配对数须在 1 至 20 之间')
+  mergeBudget(experiment, budgetRequests)
 }
 
 /**

@@ -988,6 +988,37 @@ export class OutfitStore {
     })
   }
 
+  /**
+   * 删掉一条**还没开始跑**的生成记录（连同它的配方快照）。
+   *
+   * 用途：追加配对 / 建实验时先落草稿、再原子校验；校验被拒时要把刚建的草稿清掉，
+   * 否则任务中心会留下一串没启动、也没绑定实验的孤儿记录。
+   *
+   * 只允许删 `draft` / `queued` 且没有任何段记录的行，避免误删跑过东西的记录。
+   * @param {string} id
+   * @returns {Promise<boolean>} 删掉了就是 true，本来就没有是 false
+   */
+  async removeRun(id) {
+    return this.#mutate((index) => {
+      const run = index.runs[id]
+      if (run === undefined) return false
+      assertOutfit(
+        run.status === 'draft' || run.status === 'queued',
+        'run-busy',
+        `只能删还没开始跑的记录（当前状态 ${run.status}）：${id}`,
+        { id, status: run.status },
+      )
+      const stages = Object.values(index.stageRuns).filter((stage) => stage.runId === id)
+      assertOutfit(stages.length === 0, 'run-busy', `这条记录已经有段记录了，不能当草稿删掉：${id}`, { id })
+      delete index.runs[id]
+      // 配方是谁都不再用到的孤儿才删（同配方可能被别的记录共享）。
+      const recipeId = run.recipeId
+      const stillUsed = Object.values(index.runs).some((item) => item.recipeId === recipeId)
+      if (!stillUsed && index.recipes[recipeId] !== undefined) delete index.recipes[recipeId]
+      return true
+    })
+  }
+
   async patchExperiment(id, patch) {
     return this.#mutate((index) => {
       const current = index.experiments[id]

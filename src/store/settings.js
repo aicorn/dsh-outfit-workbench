@@ -10,6 +10,7 @@
 import { mkdir, readFile, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { OutfitError, assertOutfit } from '../domain/errors.js'
+import { REWORK_MODES } from '../domain/flow.js'
 import { writeJsonAtomic } from './atomic.js'
 
 /** 设置文件名。 */
@@ -20,6 +21,20 @@ export const SETTINGS_VERSION = 1
 
 /** 评审模型默认超时（毫秒）：视觉模型看两张图通常 10–40 秒。 */
 export const REVIEW_TIMEOUT_MS = 120_000
+
+/** 一次生成记录的评审请求预算默认值（含逐段评分 + 全流程诊断 + P4）。 */
+export const REVIEW_BUDGET_PER_RUN = 20
+
+/**
+ * @typedef {object} EvaluateConfig
+ * @property {'manual'|'auto'} reworkMode 判 fail 后怎么返工：manual = 等人裁决（默认）
+ * @property {number} reviewBudgetPerRun 单条记录的评审请求上限（生图预算另算）
+ */
+
+/** 评估相关的默认设置。 */
+export function emptyEvaluateConfig() {
+  return { reworkMode: 'manual', reviewBudgetPerRun: REVIEW_BUDGET_PER_RUN }
+}
 
 /**
  * @typedef {object} ReviewConfig
@@ -36,6 +51,7 @@ export function emptySettings() {
   return {
     version: SETTINGS_VERSION,
     review: { endpoint: '', model: '', key: '', enabled: false, timeoutMs: REVIEW_TIMEOUT_MS, updatedAt: null },
+    evaluate: emptyEvaluateConfig(),
   }
 }
 
@@ -164,6 +180,37 @@ export class SettingsStore {
   /** 评审配置（深拷贝，外部改不动内部）。 */
   getReview() {
     return { ...this.data.review }
+  }
+
+  /** 评估配置（返工方式 + 评审预算）。 */
+  getEvaluate() {
+    return { ...emptyEvaluateConfig(), ...(this.data.evaluate ?? {}) }
+  }
+
+  /**
+   * 改评估配置并落盘。
+   * @param {{ reworkMode?: string, reviewBudgetPerRun?: number }} patch
+   * @returns {Promise<EvaluateConfig>}
+   */
+  async setEvaluate(patch) {
+    const current = this.getEvaluate()
+    const raw = patch !== null && typeof patch === 'object' ? patch : {}
+    const reworkMode = raw.reworkMode === undefined ? current.reworkMode : raw.reworkMode
+    assertOutfit(
+      REWORK_MODES.includes(reworkMode),
+      'invalid-settings',
+      `返工方式只接受 ${REWORK_MODES.join(' / ')}，收到 ${JSON.stringify(raw.reworkMode)}`,
+      { field: 'reworkMode' },
+    )
+    const reviewBudgetPerRun = Number.isFinite(raw.reviewBudgetPerRun) && raw.reviewBudgetPerRun >= 0
+      ? Math.round(raw.reviewBudgetPerRun)
+      : current.reviewBudgetPerRun
+    const next = { reworkMode, reviewBudgetPerRun }
+    return this.#exclusive(async () => {
+      this.data.evaluate = next
+      await writeJsonAtomic(this.filePath, this.data)
+      return { ...next }
+    })
   }
 
   /**

@@ -253,6 +253,8 @@ test('流水线：P4 判 fail 会单段返工，返工到上限就停并如实�
   const h = await harness({ fetchImpl })
   try {
     await h.settings.setReview({ endpoint: 'https://review.local/v1', model: 'vision-1', key: 'sk-test', enabled: true })
+    // 本任务起默认是「人工确认后才返工」；这一条测的是自动返工老路径，显式切到 auto。
+    await h.settings.setEvaluate({ reworkMode: 'auto' })
     const created = await seedOutfit(h, { withEnv: true })
     const { run, detail } = await runToEnd(h, created.run.id)
 

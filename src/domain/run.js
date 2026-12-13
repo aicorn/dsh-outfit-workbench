@@ -144,6 +144,13 @@ export function createRun(input) {
     error: raw.error !== null && typeof raw.error === 'object'
       ? { kind: String(raw.error.kind ?? 'unknown'), message: String(raw.error.message ?? '') }
       : null,
+    // 四对象分层（本任务）：Run 同时绑流程版本与素材批次，二者都可为空（老记录 / 未建模）。
+    flowVersionId: typeof raw.flowVersionId === 'string' && raw.flowVersionId.length > 0 ? raw.flowVersionId : null,
+    batchId: typeof raw.batchId === 'string' && raw.batchId.length > 0 ? raw.batchId : null,
+    // 建单时的素材标签属性快照（原样重跑与「当时那批素材」的证据）。
+    assets: Array.isArray(raw.assets) ? raw.assets : [],
+    // 全流程诊断结论（Run 级；揭晓受两级盲评约束，脱敏在出口层做）。
+    diagnosis: raw.diagnosis !== null && typeof raw.diagnosis === 'object' ? raw.diagnosis : null,
   }
 }
 
@@ -275,11 +282,19 @@ export function createStageRun(input) {
       error: attempt?.error !== undefined && attempt?.error !== null
         ? { kind: String(attempt.error.kind ?? 'unknown'), message: String(attempt.error.message ?? '') }
         : null,
+      // 最终渲染提示词与实际请求参数（本任务 F5）：给「原样重跑」与「到底发了什么」留证据。
+      prompt: typeof attempt?.prompt === 'string' ? attempt.prompt : null,
+      request: attempt?.request !== null && typeof attempt?.request === 'object' ? attempt.request : null,
     })) : [],
     providerId: typeof raw.providerId === 'string' && raw.providerId.length > 0 ? raw.providerId : null,
     model: typeof raw.model === 'string' && raw.model.length > 0 ? raw.model : null,
     slot: typeof raw.slot === 'string' && raw.slot.length > 0 ? raw.slot : null,
     notes: Array.isArray(raw.notes) ? raw.notes.map((note) => String(note)) : [],
+    ratings: Array.isArray(raw.ratings) ? raw.ratings : [],
+    // 人工裁决（可用 / 需返工 + 缺陷定位），按候选独立记；与评分分开，避免「评了分等于做了决定」。
+    decisions: Array.isArray(raw.decisions) ? raw.decisions : [],
+    // 本段的全部候选产物（P3 一次出 count 张）；单产物段只有一条，与 outputPath 一致。
+    outputs: Array.isArray(raw.outputs) ? raw.outputs.map((item) => String(item)) : [],
     review: normalizeReview(raw.review),
     durationMs: Number.isFinite(raw.durationMs) && raw.durationMs >= 0 ? Math.round(raw.durationMs) : null,
     createdAt: typeof raw.createdAt === 'string' && raw.createdAt.length > 0 ? raw.createdAt : new Date(0).toISOString(),
@@ -326,7 +341,7 @@ export function normalizeReview(raw) {
  */
 export function patchStageRunRecord(stageRun, patch) {
   assertOutfit(patch !== null && typeof patch === 'object', 'invalid-stage', 'patchStageRunRecord 需要一个对象')
-  const allowed = ['inputAssetIds', 'outputPath', 'cacheHit', 'attempts', 'providerId', 'model', 'notes', 'review', 'durationMs']
+  const allowed = ['inputAssetIds', 'outputPath', 'cacheHit', 'attempts', 'providerId', 'model', 'notes', 'review', 'durationMs', 'ratings', 'decisions', 'outputs']
   const raw = /** @type {Record<string, any>} */ (patch)
   for (const key of Object.keys(raw)) {
     assertOutfit(allowed.includes(key), 'invalid-stage', `段记录不允许直接改字段 ${key}（允许：${allowed.join(' / ')}）`, { key })
